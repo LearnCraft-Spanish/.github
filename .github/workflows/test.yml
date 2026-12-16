@@ -28,7 +28,7 @@ jobs:
             echo "::error::Use 'gh api' (REST) only."
             exit 1
           fi
-          if grep -rnE 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|dp\.(st|pt|sa|ct)\.' . --exclude-dir=.git --exclude-dir=tests --exclude=lib.py; then
+          if grep -rnE 'gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|dp\.(st|pt|sa|ct)\.' . -I --exclude-dir=.git --exclude-dir=tests --exclude=lib.py --exclude=test.yml; then
             echo "::error::Something that looks like a token is committed."
             exit 1
           fi
