@@ -66,6 +66,46 @@ text
         self.assertTrue(dod_prepare.has_decisions("## Goal", ["## Decisions (Blake)\nfoo"]))
 
 
+class ReleaseTests(unittest.TestCase):
+    def test_problems_are_grouped(self):
+        prs = [{"number": n, "ai_review": "missing"} for n in range(1, 20)] + [
+            {"number": 99, "ai_review": "failure"},
+            {"number": 100, "ai_review": "success"},
+        ]
+        problems = dod_prepare.release_problems(prs)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("19 PR(s)", problems[1])
+        self.assertIn("and 4 more", problems[1])
+        self.assertIn("`failure`", problems[0])
+
+    def test_all_success_no_problems(self):
+        self.assertEqual(dod_prepare.release_problems([{"number": 1, "ai_review": "success"}]), [])
+
+    def test_release_evidence_maps_commits_to_prs_and_checks(self):
+        calls = []
+
+        def fake_gh(path, token=None, **kw):
+            calls.append(path)
+            if "/pulls/7/commits" in path:
+                return [{"sha": "c1"}, {"sha": "c2"}]
+            if path.startswith("repos/o/r/commits/c1/pulls"):
+                return [{"number": 3, "merged_at": "x", "body": "Tickets: #11", "head": {"sha": "h3"}}]
+            if path.startswith("repos/o/r/commits/c2/pulls"):
+                return [{"number": 3, "merged_at": "x", "body": "", "head": {"sha": "h3"}},
+                        {"number": 4, "merged_at": None, "body": "", "head": {"sha": "h4"}},
+                        {"number": 7, "merged_at": "x", "body": "", "head": {"sha": "h7"}}]
+            if "check-runs" in path:
+                return {"check_runs": [{"conclusion": "success"}]} if "/h3/" in path else {"check_runs": []}
+            raise AssertionError(path)
+
+        with mock.patch.object(lib, "gh", fake_gh):
+            prs, tickets, truncated = dod_prepare.release_evidence("o/r", 7, "t", "staging", [("o/r", 5)])
+        self.assertEqual([p["number"] for p in prs], [3])
+        self.assertEqual(prs[0]["ai_review"], "success")
+        self.assertEqual(tickets, [("o/r", 5), ("o/r", 11)])
+        self.assertFalse(truncated)
+
+
 class Sanitize(unittest.TestCase):
     def test_mentions_html_and_secrets(self):
         out = lib.sanitize("hi @bob <b>x</b> ghp_" + "a" * 30)
@@ -269,6 +309,13 @@ class Evaluate(unittest.TestCase):
             "decision_conflicts": [], "blocking_issues": [], "suggestions": [], "out_of_scope": []}
         base.update(kw)
         return base
+
+    def test_human_wording_is_fixed(self):
+        r = self.good()
+        r["criteria"][1].update(evidence="the importer must reject files larger than whatever", human_reason="after_merge")
+        self.run_eval(r, caller_private="true")
+        self.assertIn("happens after merge", self.posted[0])
+        self.assertNotIn("whatever", self.posted[0])
 
     def test_pass_lists_human_items(self):
         out, code = self.run_eval(self.good())

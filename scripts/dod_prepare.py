@@ -147,6 +147,26 @@ def release_evidence(repo, pr_number, token, release_from, own_refs):
     return prs, tickets[:MAX_RELEASE_TICKETS], len(commits) > MAX_RELEASE_COMMITS
 
 
+def release_problems(prs):
+    """One line per kind of bad AI Review result, not one line per PR."""
+    by_state = {}
+    for item in prs:
+        if item["ai_review"] != "success":
+            by_state.setdefault(item["ai_review"], []).append(item["number"])
+    problems = []
+    for state, numbers in sorted(by_state.items()):
+        shown = ", ".join(f"#{n}" for n in sorted(numbers)[:15])
+        more = f" and {len(numbers) - 15} more" if len(numbers) > 15 else ""
+        hint = (
+            " (merged before the pipeline was switched on, or without its check?)" if state == "missing" else ""
+        )
+        problems.append(
+            f"{len(numbers)} PR(s) in this release have an AI Review result of `{state}` instead of `success`: "
+            f"{shown}{more}{hint}."
+        )
+    return problems
+
+
 def main():
     repo, pr_number = os.environ["REPO"], int(os.environ["PR_NUMBER"])
     out = os.environ["OUT"]
@@ -165,12 +185,7 @@ def main():
         mode_info["release_prs"] = [{k: v for k, v in p.items() if k != "_refs"} for p in prs]
         if truncated:
             problems.append(f"The release has more than {MAX_RELEASE_COMMITS} commits; only the newest are checked.")
-        for item in prs:
-            if item["ai_review"] != "success":
-                problems.append(
-                    f"PR {item['number']} is in this release but its AI Review result is "
-                    f"`{item['ai_review']}`, not `success`."
-                )
+        problems.extend(release_problems(prs))
 
     tickets, cache = [], {}
     for ref in refs:
