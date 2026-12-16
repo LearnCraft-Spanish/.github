@@ -55,7 +55,7 @@ Then, in the repo's settings, require the status check named **`AI Review`** on 
 The calling repo needs:
 
 - secrets `CLAUDE_CODE_OAUTH_TOKEN` and `DOPPLER_TOKEN`; the Doppler config behind `DOPPLER_TOKEN` must hold `LCS_ISSUES_READ_TOKEN`;
-- the `concurrency` block above (a reusable workflow cannot cancel the run that calls it);
+- the `concurrency` block above (a reusable workflow cannot cancel the run that calls it, so a caller that leaves it out never cancels older runs);
 - a PR template that starts with `Tickets: #`.
 
 ### Inputs and secrets
@@ -77,7 +77,7 @@ The calling repo needs:
 | Any other base, body has `AI review skipped: <reason>` | Not run. `AI Review` is **neutral** and quotes the reason.                  |
 | Any other base, no skip line                 | Runs.                                                                                 |
 | `edited` with only a title change            | Nothing runs and no check is published (the earlier result stands).                   |
-| Fork PR, Dependabot PR (no repository secrets) | `AI Review` **fails**: "a maintainer has to review this PR by hand".                |
+| Fork PR, Dependabot PR (no repository secrets) | `AI Review` **fails**: "a maintainer has to review this PR by hand". Not handled further.   |
 
 ### Definition of done
 
@@ -86,7 +86,7 @@ The calling repo needs:
 - **Criteria:** each item under `## Acceptance criteria` / `## Done when` is numbered 1, 2, 3… across those sections. Criteria that can be checked from the diff are **blocking**. Criteria that need a human or happen after merge ("verified in staging", "Blake merges it") are listed but never block.
 - **Decisions:** code that contradicts a ticket's `## Decisions` sections (body or comments) fails.
 - **Scope:** changes no ticket asked for are listed as a suggestion.
-- **Release PRs** (`release-from` → `release-to`): each PR that went into the release must have a passing `AI Review` check on its head commit, and each ticket's unticked staging-verification items block. A PR merged before this pipeline existed has no `AI Review` result and is reported as a blocking problem.
+- **Release PRs** (`release-from` → `release-to`): each PR that went into the release must have a passing `AI Review` check on its head commit, and each ticket's unticked staging-verification items block. This is enforced by the script, not the model: a ticked item is `met`, an unticked item that asks for verification, confirmation or testing in staging, production or a deployed environment is `not_met`, and the model can only add blockers on top. A PR merged before this pipeline existed has no `AI Review` result and is reported as a blocking problem (the first release after rollout fails on purpose; that is accepted).
 - **The verdict is computed in `scripts/dod_evaluate.py`, not trusted from the model.** It fails on any `not_met` criterion, any criterion without a verdict, any decision conflict, any blocking issue, an unreadable ticket, a malformed `Tickets:` line, or a model `fail`.
 - **Output:** structured JSON (`schemas/definition-of-done.json`: `decision`, per-criterion `verdict`, `blocking_issues`, …) and **one PR comment, updated in place** on each run.
 
@@ -118,7 +118,7 @@ This repo and `learncraft-spanish` are public; the tickets can be in private rep
 
 - Ticket text only goes into files on the runner. It is never put into an action input, an environment variable, a log line or a comment. The model gets a fixed instruction plus file paths.
 - Comments give a verdict per criterion, referred to by ticket and number. Verdicts for human-only criteria show a fixed phrase, never model wording.
-- On a public calling repo every model-written string is checked against the text of the private tickets read. A string that repeats 7 or more consecutive words from a private ticket is replaced by a redaction notice. This catches quoting, not paraphrase, so the prompt also forbids paraphrase.
+- On a public calling repo every model-written string is checked against the text of the private tickets read. A string that repeats 5 or more consecutive words from a private ticket, or a whole short ticket line (3 or 4 words, such as a short criterion), is replaced by a redaction notice. File paths, ticket refs and URLs are ignored in that comparison. This catches quoting, not paraphrase, so the prompt also forbids paraphrase. Every model-written string goes through the check, and ticket names in the comment come from the tickets read, never from the model.
 - The step-debug guard: if debug logging is on in a public repo the definition-of-done job refuses to run (see below).
 - Artifacts (public repos' artifacts are readable) hold only a reviewer name, outcome and counts.
 
@@ -136,8 +136,9 @@ Checked against the source of v1.0.298 (pinned by commit SHA) and confirmed on r
 ### Known limits
 
 - `LCS_ISSUES_READ_TOKEN` expires (2027-01-05 at the time of writing). When it does, every PR that names a ticket fails definition of done with "could not be read (401)". Rotate it in Doppler.
-- Dependabot and fork PRs have no repository secrets, so `AI Review` fails for them. Either add the secrets to Dependabot's secret store, or review those PRs by hand and merge with an admin bypass.
+- Dependabot and fork PRs have no repository secrets, so `AI Review` fails for them. This is out of scope and not handled (a skip line on a non-required base does not help there either).
 - Skipped matrix legs show with the raw name `Review (${{ matrix.reviewer.name }})` in the checks list. Cosmetic.
+- The model's read tool is limited to the runner work directory, which includes the PR's own checkout. Claude Code loads project settings from that checkout, but a same-repo PR can already change the workflow itself, so this adds no new access.
 - Reviews on very large PRs see a truncated diff (400 KB) and read the checked-out files for the rest.
 
 ## Development

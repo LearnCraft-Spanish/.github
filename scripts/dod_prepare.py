@@ -19,7 +19,7 @@ CRITERIA_HEADING_RE = re.compile(r"^(acceptance criteria|done when|definition of
 CHECKBOX_RE = re.compile(r"^[ \t]*[-*+][ \t]+\[([ xX])\][ \t]+(.*)$")
 BULLET_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.*)$")
 MAX_BODY = 20_000
-MAX_COMMENTS = 30
+MAX_COMMENTS = 60
 MAX_COMMENT = 4_000
 MAX_RELEASE_COMMITS = 150
 MAX_RELEASE_TICKETS = 30
@@ -76,7 +76,7 @@ def fetch_ticket(repo, number, token, repo_private_cache):
     issue = lib.gh(f"repos/{repo}/issues/{number}", token=token)
     if "pull_request" in issue:
         raise lib.GhError(0, "is a pull request, not a ticket")
-    comments = lib.gh(f"repos/{repo}/issues/{number}/comments?per_page=50", token=token) or []
+    comments = lib.gh(f"repos/{repo}/issues/{number}/comments?per_page=100", token=token) or []
     if repo not in repo_private_cache:
         repo_private_cache[repo] = bool(lib.gh(f"repos/{repo}", token=token).get("private", True))
     return issue, comments[:MAX_COMMENTS]

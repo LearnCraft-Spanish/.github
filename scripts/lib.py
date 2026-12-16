@@ -130,7 +130,7 @@ def parse_tickets(body, default_repo):
         if not token:
             continue
         found = REF_RE.match(token)
-        if not found:
+        if not found or any(part in (".", "..") for part in (found.group(1) or "x/x").split("/")):
             problems.append(
                 f"Could not read `{sanitize(token, 60)}` in the `Tickets:` line. "
                 "Use `#123` or `LearnCraft-Spanish/<repo>#123`, separated by commas."
@@ -189,38 +189,63 @@ def sanitize(text, limit=600):
 # ---------------------------------------------------- private text guard
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
-SHINGLE = 7  # consecutive words that count as "quoting" a private ticket
+_PATHLIKE_RE = re.compile(r"\S*[/#]\S*")
+SHINGLE = 5  # consecutive words that count as "quoting" a private ticket
+MIN_PHRASE = 3  # a whole ticket line shorter than SHINGLE words still counts when it has this many
 
 
 def _words(text):
-    return _WORD_RE.findall(text.lower())
+    # Paths, ticket refs and URLs are dropped on both sides: naming a file or ticket is
+    # normal evidence, and shared paths would otherwise cause false redactions.
+    return _WORD_RE.findall(_PATHLIKE_RE.sub(" ", text).lower())
+
+
+def _contains(words, phrase):
+    n = len(phrase)
+    return any(tuple(words[i : i + n]) == phrase for i in range(len(words) - n + 1))
+
+
+def ticket_prose(file_text):
+    """The ticket wording in a prepared ticket file, without the file's own header lines."""
+    keep = []
+    for line in file_text.splitlines():
+        if line.startswith(("# Ticket ", "State:", "Labels:", "## Ticket ", "### Comment by")):
+            continue
+        keep.append(line[len("Title: "):] if line.startswith("Title: ") else line)
+    return "\n".join(keep)
 
 
 def build_shingles(texts):
-    shingles = set()
+    """Return (set of SHINGLE-word windows, set of whole short lines of MIN_PHRASE..SHINGLE-1 words)."""
+    shingles, phrases = set(), set()
     for text in texts:
         words = _words(text)
         for i in range(len(words) - SHINGLE + 1):
             shingles.add(tuple(words[i : i + SHINGLE]))
-    return shingles
+        for line in text.splitlines():
+            line_words = _words(re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", line))
+            if MIN_PHRASE <= len(line_words) < SHINGLE:
+                phrases.add(tuple(line_words))
+    return shingles, phrases
 
 
-def quotes_private_text(text, shingles):
-    if not shingles:
-        return False
+def quotes_private_text(text, guard_sets):
+    shingles, phrases = guard_sets
     words = _words(text)
-    return any(tuple(words[i : i + SHINGLE]) in shingles for i in range(len(words) - SHINGLE + 1))
+    if any(tuple(words[i : i + SHINGLE]) in shingles for i in range(len(words) - SHINGLE + 1)):
+        return True
+    return any(_contains(words, phrase) for phrase in phrases)
 
 
 class Guard:
     """Redacts model-written strings that repeat private ticket text."""
 
     def __init__(self, private_texts):
-        self.shingles = build_shingles(private_texts)
+        self.sets = build_shingles(private_texts)
         self.redactions = 0
 
     def clean(self, text, limit=600):
-        if quotes_private_text(str(text), self.shingles):
+        if quotes_private_text(str(text), self.sets):
             self.redactions += 1
             return "[redacted: this text repeated private ticket wording]"
         return sanitize(text, limit)

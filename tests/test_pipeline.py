@@ -269,6 +269,31 @@ class Globs(unittest.TestCase):
         self.assertEqual(review_prepare.strip_frontmatter("Body"), "Body")
 
 
+class GuardGaps(unittest.TestCase):
+    def test_five_word_quote_is_caught(self):
+        g = lib.Guard(["Coaches can export the weekly report as CSV when needed"])
+        self.assertIn("redacted", g.clean("it lets coaches can export the weekly report quickly"))
+
+    def test_short_whole_line_is_caught(self):
+        g = lib.Guard(["## Goal\n- [ ] Export weekly report\n- [x] Hide empty rows"])
+        self.assertIn("redacted", g.clean("The diff does export weekly report in a new hook"))
+        self.assertIn("redacted", g.clean("hide empty rows is done"))
+
+    def test_paths_and_refs_do_not_cause_false_redactions(self):
+        g = lib.Guard(["See src/hexagon/application/units/Foo/useFoo.ts and LearnCraft-Spanish/lcs-ops#26 for context here"])
+        text = "src/hexagon/application/units/Foo/useFoo.ts changed; LearnCraft-Spanish/lcs-ops#26 is the master"
+        self.assertEqual(g.clean(text), text)
+
+    def test_ticket_prose_drops_header_lines(self):
+        body = "# Ticket o/lcs-ops#35\nTitle: Tag spellings\nState: open\nLabels: x\n\n## Ticket body\nHello world"
+        self.assertEqual(lib.ticket_prose(body).split("\n")[0], "Tag spellings")
+        self.assertNotIn("State", lib.ticket_prose(body))
+
+    def test_ref_parsing_rejects_dot_segments(self):
+        self.assertEqual(lib.parse_tickets("Tickets: ./..#3", "o/r")[0], [])
+        self.assertEqual(lib.parse_tickets("Tickets: o/.github#3", "o/r")[0], [("o/.github", 3)])
+
+
 class Evaluate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -365,6 +390,48 @@ class Evaluate(unittest.TestCase):
         r["criteria"][0]["evidence"] = "It says the importer must reject files larger than ten megabytes"
         self.run_eval(r, caller_private="true")
         self.assertIn("ten megabytes", self.posted[0])
+
+    def test_conflict_ticket_name_is_canonical(self):
+        out, _ = self.run_eval(self.good(decision_conflicts=[{"ticket": "hello @bob <b>", "ref": "decision about X", "evidence": "e"}]))
+        self.assertNotIn("@bob", self.posted[0])
+        self.assertIn("unknown ticket", self.posted[0])
+        self.run_eval(self.good(decision_conflicts=[{"ticket": "O/LCS-OPS#2", "ref": "r", "evidence": "e"}]))
+        self.assertIn("`o/lcs-ops#2`", self.posted[1])
+
+    def test_human_reason_list_does_not_crash(self):
+        r = self.good()
+        r["criteria"][1]["human_reason"] = ["x"]
+        self.assertEqual(self.run_eval(r)[1], 0)
+
+    def test_ticket_without_checklist_gets_a_suggestion(self):
+        lib.write_json(os.path.join(self.out, "criteria.json"), [
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True, "criteria": []}])
+        out, code = self.run_eval(self.good(criteria=[]), caller_private="true")
+        self.assertEqual((out["result"], code), ("pass", 0))
+        self.assertIn("no `## Acceptance criteria`", self.posted[0])
+
+    def set_release(self, texts):
+        lib.write_json(os.path.join(self.out, "criteria.json"), [
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True,
+             "criteria": [{"number": i + 1, "checked": c, "text": t} for i, (c, t) in enumerate(texts)]}])
+        lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "release"})
+
+    def crit(self, *verdicts):
+        return self.good(criteria=[{"ticket": "o/lcs-ops#2", "number": i + 1, "verdict": v, "evidence": "e"} for i, v in enumerate(verdicts)])
+
+    def test_release_unticked_staging_verification_blocks_even_if_model_says_met(self):
+        self.set_release([(False, "Verified in staging with a real account"), (True, "Blake merges it")])
+        out, code = self.run_eval(self.crit("met", "human"), caller_private="true")
+        self.assertEqual((out["result"], code), ("fail", 1))
+
+    def test_release_ticked_is_met_even_if_model_says_not_met(self):
+        self.set_release([(True, "Verified in staging with a real account")])
+        self.assertEqual(self.run_eval(self.crit("not_met"), caller_private="true")[0]["result"], "pass")
+
+    def test_release_unticked_other_item_is_not_met_only_if_model_blocks(self):
+        self.set_release([(False, "PR to staging open"), (False, "Docs updated")])
+        self.assertEqual(self.run_eval(self.crit("met", "human"), caller_private="true")[0]["result"], "pass")
+        self.assertEqual(self.run_eval(self.crit("human", "not_met"), caller_private="true")[0]["result"], "fail")
 
     def test_mechanical_problems_block(self):
         lib.write_json(os.path.join(self.out, "problems.json"), ["Ticket `o/x#9` could not be read (404)."])

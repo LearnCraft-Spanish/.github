@@ -8,6 +8,7 @@ CALLER_PRIVATE ("true" or "false").
 """
 
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -30,6 +31,24 @@ HUMAN_REASON = {
 VERDICT_LABEL = {"met": "✅ Met", "not_met": "❌ Not met", "human": "🧑 Needs a human / after merge", "missing": "❌ No verdict"}
 
 
+# Release PRs: the checkbox state is the evidence. An unticked item that asks for
+# verification in a deployed environment always blocks, whatever the model says.
+_VERIFY = r"(?:verif|confirm|test|check|observ|smoke|works?\b|validat)\w*"
+_ENV = r"(?:staging|production|prod\b|deployed|live\b)"
+STAGING_VERIFICATION_RE = re.compile(rf"{_VERIFY}.{{0,50}}{_ENV}|{_ENV}.{{0,50}}{_VERIFY}", re.IGNORECASE)
+
+
+def release_verdict(criterion, verdict):
+    """Mechanical override of the model's verdict on a release PR."""
+    if criterion.get("checked"):
+        return "met", "ticked on the ticket"
+    if STAGING_VERIFICATION_RE.search(criterion.get("text", "")):
+        return "not_met", "staging verification is not ticked on the ticket"
+    if verdict == "met":
+        return "human", None  # unticked, so nothing proves it
+    return verdict, None
+
+
 def cell(text):
     return lib.sanitize(text, 300).replace("|", "\\|")
 
@@ -49,7 +68,8 @@ def main():
         for ticket in tickets:
             if ticket.get("repo_private", True):
                 with open(os.path.join(out, ticket["file"]), encoding="utf-8") as fh:
-                    private_texts.append(fh.read())
+                    private_texts.append(lib.ticket_prose(fh.read()))
+    canonical = {t["ticket"].lower(): t["ticket"] for t in tickets}
     guard = lib.Guard(private_texts)
     clean = guard.clean
 
@@ -72,9 +92,14 @@ def main():
                 item = verdicts.get(key)
                 verdict = item.get("verdict") if item and item.get("verdict") in ("met", "not_met", "human") else "missing"
                 evidence = clean(item.get("evidence", ""), 300) if item else "The reviewer returned no verdict for this criterion."
+                if mode == "release":
+                    verdict, forced = release_verdict(criterion, verdict)
+                    if forced:
+                        evidence = forced
                 if verdict == "human":
                     # Fixed wording only: free text about a criterion that was not checked adds nothing but leak risk.
-                    evidence = HUMAN_REASON.get(item.get("human_reason"), "needs a human or happens after merge")
+                    reason = item.get("human_reason") if item else None
+                    evidence = HUMAN_REASON.get(reason if isinstance(reason, str) else "", "needs a human or happens after merge")
                 rows.append((ticket["ticket"], criterion["number"], verdict, evidence))
                 if verdict == "not_met":
                     blocking.append(f"`{ticket['ticket']}` criterion {criterion['number']} is not met.")
@@ -84,7 +109,7 @@ def main():
                     humans.append(f"`{ticket['ticket']}` criterion {criterion['number']}")
         for item in result.get("decision_conflicts", []) if isinstance(result.get("decision_conflicts"), list) else []:
             if isinstance(item, dict):
-                conflicts.append((str(item.get("ticket", "")), clean(item.get("ref", ""), 120), clean(item.get("evidence", ""), 300)))
+                conflicts.append((canonical.get(str(item.get("ticket", "")).strip().lower(), "unknown ticket"), clean(item.get("ref", ""), 120), clean(item.get("evidence", ""), 300)))
         for text in lib.str_list(result.get("blocking_issues")):
             blocking.append(clean(text, 500))
         suggestions = [clean(t, 400) for t in lib.str_list(result.get("suggestions"))]
@@ -93,6 +118,12 @@ def main():
             blocking.append(f"{len(conflicts)} change(s) contradict a decision recorded on a ticket.")
         if model_decision == "fail" and not blocking:
             blocking.append("The reviewer reported a failure without naming a blocking issue. Re-run the check, or ask a maintainer.")
+
+    for ticket in tickets:
+        if not ticket["criteria"] and mode != "release":
+            suggestions.append(
+                f"`{ticket['ticket']}` has no `## Acceptance criteria` / `## Done when` checklist, so nothing could be checked against it."
+            )
 
     if error:
         state = "error"
