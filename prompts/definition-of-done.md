@@ -44,6 +44,13 @@ with `ticket`, `number` and one verdict:
   For `human` set `human_reason` to one of `after_merge`, `manual_check`, `outside_repo`, `other_pr`
   and put `n/a` in `evidence`: the comment shows only the reason, never your wording.
 
+Judge each criterion only by what this PR's diff and the code it touches show. If a criterion asks
+for something this repository's code or docs could provide and the PR does not provide it, it is
+`not_met`, even when the PR looks unrelated to that ticket (then also add one `blocking_issues` entry
+saying the PR does not appear to work on that ticket). Use `human` only when no change to this
+repository could satisfy the criterion by itself (data changes made elsewhere, a deploy, a person's
+action, verification in a running environment).
+
 Criteria about files or docs this PR does not touch but that already satisfy them count as `met`.
 If a criterion obviously belongs to a different PR of the same ticket (for example, the ticket
 is split across several PRs and the PR body says which part this is), mark it `human` with
