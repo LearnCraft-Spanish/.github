@@ -1,0 +1,9 @@
+name: probe
+on:
+  workflow_call:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo '${{ toJSON(job) }}'
+      - run: echo 'wf=${{ github.workflow_ref }} sha=${{ github.workflow_sha }} ${{ github.job_workflow_sha }}'
