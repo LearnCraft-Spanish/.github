@@ -1,0 +1,74 @@
+"""Focused reviewer, step 2: verdict, one comment per reviewer, result file.
+
+Only Blocking findings fail a review. The result file written to OUT/result.json
+holds no ticket or finding text, only the name, outcome and counts, so it is safe to
+upload as an artifact on a public repo.
+
+Environment: GH_TOKEN, REPO, PR_NUMBER, HEAD_SHA, OUT, EXEC_FILE, REVIEWER, SKIP_REASON ("" if it ran).
+"""
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(__file__))
+import lib  # noqa: E402
+
+ICON = {"pass": "✅", "fail": "❌", "error": "❌"}
+SEVERITY = {"blocking": "❌ Blocking", "suggestion": "💡 Suggestion", "question": "❓ Question"}
+
+
+def write_result(out, name, outcome, detail):
+    lib.write_json(os.path.join(out, "result.json"), {"name": name, "result": outcome, "detail": detail})
+
+
+def main():
+    reviewer = json.loads(os.environ["REVIEWER"])
+    name, out = reviewer["name"], os.environ["OUT"]
+    repo, pr_number = os.environ["REPO"], int(os.environ["PR_NUMBER"])
+
+    if os.environ.get("SKIP_REASON"):
+        write_result(out, name, "skipped", f"not run: {lib.sanitize(os.environ['SKIP_REASON'], 120)}")
+        return
+
+    result = lib.structured_output_from_execution_file(os.environ.get("EXEC_FILE"))
+    if result is None:
+        write_result(out, name, "error", "the reviewer did not return a result")
+        lib.annotate("error", f"Reviewer {name} did not return a verdict. Re-run the job.")
+        sys.exit(1)
+
+    findings = [f for f in result.get("findings", []) if isinstance(f, dict)] if isinstance(result.get("findings"), list) else []
+    blocking = [f for f in findings if f.get("severity") == "blocking"]
+    outcome = "fail" if blocking else "pass"
+
+    lines = [f"## {ICON[outcome]} Review: {name}", "", f"Commit `{os.environ.get('HEAD_SHA', '')[:7]}` · model: `{reviewer['model']}`", ""]
+    summary = lib.sanitize(result.get("summary", ""), 500)
+    if summary:
+        lines += [summary, ""]
+    for severity in ("blocking", "suggestion", "question"):
+        group = [f for f in findings if f.get("severity") == severity][:30]
+        if group:
+            lines.append(f"### {SEVERITY[severity]}")
+            for f in group:
+                where = ""
+                if f.get("path"):
+                    where = f"`{lib.sanitize(f['path'], 200)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
+                lines.append(f"- {where}{lib.sanitize(f.get('text', ''), 700)}")
+            lines.append("")
+    if not findings:
+        lines += ["No findings.", ""]
+    body = "\n".join(lines)
+
+    try:
+        lib.upsert_comment(repo, pr_number, f"ai-review:{name}", body, token=os.environ.get("GH_TOKEN"))
+    except lib.GhError as exc:
+        lib.annotate("warning", f"Could not post the {name} review comment: {exc}")
+    lib.append_step_summary(body)
+    write_result(out, name, outcome, f"{len(blocking)} blocking, {len(findings) - len(blocking)} other")
+    if blocking:
+        lib.annotate("error", f"Review {name}: {len(blocking)} blocking finding(s).")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

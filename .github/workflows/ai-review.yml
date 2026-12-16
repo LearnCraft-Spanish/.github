@@ -1,0 +1,316 @@
+# Shared AI pull request review pipeline. See README.md for how a repo plugs in.
+#
+# gate -> definition-of-done -> reviews (matrix, may be empty) -> ai-review (summary check)
+#
+# Nothing in this file is specific to one calling repo. Scripts and prompts live
+# in this repo and are checked out at the exact commit of this workflow file.
+name: AI Review (shared pipeline)
+
+on:
+  workflow_call:
+    inputs:
+      required-bases:
+        description: Comma-separated base branches that are always reviewed (a skip line is ignored there).
+        type: string
+        default: main,staging
+      reviewers:
+        description: >-
+          JSON list of focused reviewers: [{"name": "...", "agent-file": "path in the calling repo",
+          "model": "sonnet|haiku", "paths": ["glob", ...]}]. May be empty.
+        type: string
+        default: "[]"
+      release-from:
+        description: Head branch of a release PR.
+        type: string
+        default: staging
+      release-to:
+        description: Base branch of a release PR.
+        type: string
+        default: main
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      DOPPLER_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  checks: write
+
+jobs:
+  # ------------------------------------------------------------------ gate
+  gate:
+    name: Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+      kind: ${{ steps.gate.outputs.kind }}
+      reason: ${{ steps.gate.outputs.reason }}
+      is_release: ${{ steps.gate.outputs.is_release }}
+      reviewers: ${{ steps.gate.outputs.reviewers }}
+      dod_model: ${{ steps.gate.outputs.dod_model }}
+    steps:
+      - name: Get pipeline scripts
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Decide whether to run
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+          BODY: ${{ github.event.pull_request.body }}
+          CHANGES_BODY: ${{ github.event.changes.body != null }}
+          CHANGES_BASE: ${{ github.event.changes.base != null }}
+          REQUIRED_BASES: ${{ inputs.required-bases }}
+          REVIEWERS: ${{ inputs.reviewers }}
+          RELEASE_FROM: ${{ inputs.release-from }}
+          RELEASE_TO: ${{ inputs.release-to }}
+          HAS_OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          HAS_DOPPLER: ${{ secrets.DOPPLER_TOKEN != '' }}
+        run: python3 scripts/gate.py
+
+  # ------------------------------------------------------ definition of done
+  definition-of-done:
+    name: Definition of done
+    needs: gate
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      result: ${{ steps.evaluate.outputs.result }}
+      detail: ${{ steps.evaluate.outputs.detail }}
+      comment_url: ${{ steps.evaluate.outputs.comment_url }}
+    env:
+      CALLER_PRIVATE: ${{ github.event.repository.private }}
+    steps:
+      # The PR head commit, never the default branch and never refs/pull/N/merge
+      # (which does not exist while a PR has conflicts).
+      - name: Check out the PR head
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Get pipeline scripts
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ai-review-pipeline
+          sparse-checkout: |
+            scripts
+            prompts
+            schemas
+          persist-credentials: false
+
+      # On a public repo, step debug logging would print the model's tool results
+      # (which include private ticket text) to a public log. Refuse to run then.
+      - name: Refuse debug logging on public repos
+        run: |
+          if [ "$RUNNER_DEBUG" = "1" ] && [ "$CALLER_PRIVATE" != "true" ]; then
+            echo "::error::Debug logging is on and this repository is public. Re-run without debug logging: it would print private ticket text to a public log."
+            exit 1
+          fi
+
+      # Same fetch as the calling repo's ci.yml. Only LCS_ISSUES_READ_TOKEN is ever used;
+      # secrets are masked by the action and are not injected into the environment.
+      - name: Fetch secrets
+        id: doppler
+        uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+
+      - name: Gather the PR and its tickets
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKET_TOKEN: ${{ steps.doppler.outputs.LCS_ISSUES_READ_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_RELEASE: ${{ needs.gate.outputs.is_release }}
+          RELEASE_FROM: ${{ inputs.release-from }}
+        run: |
+          if [ -z "$TICKET_TOKEN" ]; then
+            echo "::error::LCS_ISSUES_READ_TOKEN was not found in the Doppler config behind DOPPLER_TOKEN."
+            exit 1
+          fi
+          OUT="$RUNNER_TEMP/ai-review" python3 .ai-review-pipeline/scripts/dod_prepare.py
+          echo "schema=$(jq -c . .ai-review-pipeline/schemas/definition-of-done.json)" >> "$GITHUB_OUTPUT"
+
+      # Only a fixed instruction and file paths are passed in; PR and ticket text stay in files.
+      # Tools: read-only, limited to files under the runner work directory.
+      - name: Definition-of-done review (Sonnet)
+        id: review
+        continue-on-error: true
+        # claude-code-action v1.0.298
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
+        env:
+          ACTIONS_STEP_DEBUG: "false"
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          show_full_output: "false"
+          display_report: "false"
+          prompt: |
+            Follow the instructions in ${{ github.workspace }}/.ai-review-pipeline/prompts/definition-of-done.md.
+            The context directory is ${{ runner.temp }}/ai-review.
+          claude_args: |
+            --model ${{ needs.gate.outputs.dod_model }}
+            --max-turns 40
+            --allowedTools "Read(//home/runner/work/**),Grep(//home/runner/work/**),Glob(//home/runner/work/**)"
+            --disallowedTools "Read(//home/runner/work/_temp/_runner_file_commands/**),Read(//home/runner/work/_temp/_github_workflow/**),Read(//home/runner/work/_temp/_github_home/**),Read(//proc/**)"
+            --json-schema '${{ steps.prepare.outputs.schema }}'
+
+      - name: Verdict and comment
+        id: evaluate
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXEC_FILE: ${{ steps.review.outputs.execution_file }}
+          MODEL: ${{ needs.gate.outputs.dod_model }}
+        run: OUT="$RUNNER_TEMP/ai-review" python3 .ai-review-pipeline/scripts/dod_evaluate.py
+
+  # ---------------------------------------------------- focused reviews (matrix)
+  # Runs once per entry of the `reviewers` input; not at all when the list is empty.
+  reviews:
+    name: Review (${{ matrix.reviewer.name }})
+    needs: [gate, definition-of-done]
+    if: ${{ needs.definition-of-done.result == 'success' && needs.gate.outputs.reviewers != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: ${{ fromJSON(needs.gate.outputs.reviewers) }}
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Get pipeline scripts
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .ai-review-pipeline
+          sparse-checkout: |
+            scripts
+            prompts
+            schemas
+          persist-credentials: false
+
+      - name: Prepare the review
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          REVIEWER: ${{ toJSON(matrix.reviewer) }}
+        run: |
+          OUT="$RUNNER_TEMP/ai-review" python3 .ai-review-pipeline/scripts/review_prepare.py
+          echo "schema=$(jq -c . .ai-review-pipeline/schemas/reviewer.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Review (${{ matrix.reviewer.model }})
+        id: review
+        if: ${{ steps.prepare.outputs.run == 'true' }}
+        continue-on-error: true
+        # claude-code-action v1.0.298
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23
+        env:
+          ACTIONS_STEP_DEBUG: "false"
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          show_full_output: "false"
+          display_report: "false"
+          prompt: |
+            Follow the instructions in ${{ github.workspace }}/.ai-review-pipeline/prompts/reviewer.md.
+            The context directory is ${{ runner.temp }}/ai-review.
+          claude_args: |
+            --model ${{ matrix.reviewer.model }}
+            --max-turns 40
+            --allowedTools "Read(//home/runner/work/**),Grep(//home/runner/work/**),Glob(//home/runner/work/**)"
+            --disallowedTools "Read(//home/runner/work/_temp/_runner_file_commands/**),Read(//home/runner/work/_temp/_github_workflow/**),Read(//home/runner/work/_temp/_github_home/**),Read(//proc/**)"
+            --json-schema '${{ steps.prepare.outputs.schema }}'
+
+      - name: Verdict and comment
+        id: evaluate
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EXEC_FILE: ${{ steps.review.outputs.execution_file }}
+          REVIEWER: ${{ toJSON(matrix.reviewer) }}
+          SKIP_REASON: ${{ steps.prepare.outputs.run != 'true' && steps.prepare.outputs.skip_reason || '' }}
+        run: OUT="$RUNNER_TEMP/ai-review" python3 .ai-review-pipeline/scripts/review_evaluate.py
+
+      - name: Upload the result
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: ai-review-result-${{ matrix.reviewer.name }}
+          path: ${{ runner.temp }}/ai-review/result.json
+          retention-days: 3
+          overwrite: true
+          if-no-files-found: ignore
+
+  # ------------------------------------------------------- the required check
+  # GitHub treats a skipped required check as passing, so this job runs whenever
+  # the run was not cancelled and decides for itself. It publishes the one check
+  # run named exactly "AI Review". Branch protection requires that name.
+  ai-review:
+    name: Summary
+    needs: [gate, definition-of-done, reviews]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Get pipeline scripts
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: scripts
+          persist-credentials: false
+
+      - name: Download review results
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ai-review-result-*
+          path: ${{ runner.temp }}/ai-review-results
+
+      - name: Publish the AI Review check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+          REVIEWERS: ${{ needs.gate.outputs.reviewers }}
+          ARTIFACTS: ${{ runner.temp }}/ai-review-results
+        run: python3 scripts/summary.py

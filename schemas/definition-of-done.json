@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "properties": {
+    "decision": { "type": "string", "enum": ["pass", "fail"] },
+    "summary": { "type": "string" },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ticket": { "type": "string" },
+          "number": { "type": "integer" },
+          "verdict": { "type": "string", "enum": ["met", "not_met", "human"] },
+          "evidence": { "type": "string" },
+          "human_reason": { "type": "string", "enum": ["after_merge", "manual_check", "outside_repo", "other_pr"] }
+        },
+        "required": ["ticket", "number", "verdict", "evidence"]
+      }
+    },
+    "decision_conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ticket": { "type": "string" },
+          "ref": { "type": "string" },
+          "evidence": { "type": "string" }
+        },
+        "required": ["ticket", "ref", "evidence"]
+      }
+    },
+    "blocking_issues": { "type": "array", "items": { "type": "string" } },
+    "suggestions": { "type": "array", "items": { "type": "string" } },
+    "out_of_scope": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["decision", "summary", "criteria", "decision_conflicts", "blocking_issues", "suggestions", "out_of_scope"]
+}
