@@ -176,9 +176,13 @@ def sanitize(text, limit=600):
     text = re.sub(r"\s+", " ", text).strip()
     for pattern in _SECRET_RES:
         text = pattern.sub("[redacted secret]", text)
-    text = text.replace("@", "@​").replace("<", "&lt;").replace(">", "&gt;")
+    # Break @mentions (but not inside `code`, which never notifies) and neutralise HTML.
+    parts = text.split("`")
+    for j in range(0, len(parts), 2):
+        parts[j] = parts[j].replace("@", "@\u200b")
+    text = "`".join(parts).replace("<", "&lt;").replace(">", "&gt;")
     if len(text) > limit:
-        text = text[: limit - 1].rstrip() + "…"
+        text = text[: limit - 1].rstrip() + "\u2026"
     return text
 
 

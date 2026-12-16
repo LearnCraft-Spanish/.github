@@ -11,7 +11,8 @@
           "ticket": { "type": "string" },
           "number": { "type": "integer" },
           "verdict": { "type": "string", "enum": ["met", "not_met", "human"] },
-          "evidence": { "type": "string" }
+          "evidence": { "type": "string" },
+          "human_reason": { "type": "string", "enum": ["after_merge", "manual_check", "outside_repo", "other_pr"] }
         },
         "required": ["ticket", "number", "verdict", "evidence"]
       }

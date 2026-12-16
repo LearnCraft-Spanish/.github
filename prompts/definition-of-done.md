@@ -41,11 +41,13 @@ with `ticket`, `number` and one verdict:
 - `not_met`: it can be checked from the diff and the diff does not satisfy it. This is BLOCKING.
 - `human`: it needs a human or happens after merge (verified in staging, a person merges it,
   a deploy, a manual check, a setting changed outside the repo, a conversation). Listed, never blocking.
+  For `human` set `human_reason` to one of `after_merge`, `manual_check`, `outside_repo`, `other_pr`
+  and put `n/a` in `evidence`: the comment shows only the reason, never your wording.
 
 Criteria about files or docs this PR does not touch but that already satisfy them count as `met`.
 If a criterion obviously belongs to a different PR of the same ticket (for example, the ticket
-is split across several PRs and the PR body says which part this is), mark it `human` and say
-"belongs to another PR" in the evidence. Do not use that to dodge criteria this PR claims to cover.
+is split across several PRs and the PR body says which part this is), mark it `human` with
+`human_reason` `other_pr`. Do not use that to dodge criteria this PR claims to cover.
 
 Decisions: read each ticket's `## Decisions` / "Decided" sections (in the body and in comments).
 If the diff contradicts a decision, add an entry to `decision_conflicts` (`ref` is a short label

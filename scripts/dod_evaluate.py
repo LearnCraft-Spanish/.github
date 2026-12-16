@@ -21,6 +21,12 @@ TITLE = {
     "fail": "Failed",
     "error": "No verdict",
 }
+HUMAN_REASON = {
+    "after_merge": "happens after merge",
+    "manual_check": "needs a manual check",
+    "outside_repo": "needs a change outside the repo",
+    "other_pr": "belongs to another PR",
+}
 VERDICT_LABEL = {"met": "✅ Met", "not_met": "❌ Not met", "human": "🧑 Needs a human / after merge", "missing": "❌ No verdict"}
 
 
@@ -66,6 +72,9 @@ def main():
                 item = verdicts.get(key)
                 verdict = item.get("verdict") if item and item.get("verdict") in ("met", "not_met", "human") else "missing"
                 evidence = clean(item.get("evidence", ""), 300) if item else "The reviewer returned no verdict for this criterion."
+                if verdict == "human":
+                    # Fixed wording only: free text about a criterion that was not checked adds nothing but leak risk.
+                    evidence = HUMAN_REASON.get(item.get("human_reason"), "needs a human or happens after merge")
                 rows.append((ticket["ticket"], criterion["number"], verdict, evidence))
                 if verdict == "not_met":
                     blocking.append(f"`{ticket['ticket']}` criterion {criterion['number']} is not met.")
