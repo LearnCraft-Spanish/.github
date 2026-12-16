@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": { "type": "string" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": { "type": "string", "enum": ["blocking", "suggestion", "question"] },
+          "path": { "type": "string" },
+          "line": { "type": "integer" },
+          "text": { "type": "string" }
+        },
+        "required": ["severity", "text"]
+      }
+    }
+  },
+  "required": ["summary", "findings"]
+}

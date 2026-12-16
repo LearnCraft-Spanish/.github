@@ -1,0 +1,328 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "..", "scripts"))
+
+import dod_evaluate  # noqa: E402
+import dod_prepare  # noqa: E402
+import gate  # noqa: E402
+import lib  # noqa: E402
+import review_prepare  # noqa: E402
+import summary  # noqa: E402
+
+
+class ParseTickets(unittest.TestCase):
+    def test_same_and_cross_repo(self):
+        refs, problems, found = lib.parse_tickets("x\nTickets: #340, LearnCraft-Spanish/lcs-ops#2\n", "LearnCraft-Spanish/learncraft-spanish")
+        self.assertEqual(refs, [("LearnCraft-Spanish/learncraft-spanish", 340), ("LearnCraft-Spanish/lcs-ops", 2)])
+        self.assertEqual(problems, [])
+        self.assertTrue(found)
+
+    def test_missing_empty_or_placeholder_is_no_tickets(self):
+        for body in (None, "", "no line here", "Tickets: #", "tickets:", "Tickets: none", "Tickets: N/A"):
+            self.assertEqual(lib.parse_tickets(body, "o/r"), ([], [], False), body)
+
+    def test_unreadable_token_and_foreign_org(self):
+        refs, problems, _ = lib.parse_tickets("Tickets: #1, see the doc, other/repo#3", "o/r")
+        self.assertEqual(refs, [("o/r", 1)])
+        self.assertEqual(len(problems), 4)  # see, the, doc, other/repo#3
+
+    def test_case_crlf_dedupe(self):
+        refs, _, _ = lib.parse_tickets("TICKETS: #4 #4,\r\n#5", "o/r")
+        self.assertEqual(refs, [("o/r", 4)])
+
+
+class Criteria(unittest.TestCase):
+    BODY = """## Goal
+text
+## Acceptance criteria
+- [ ] First thing
+  continued here
+- [x] Second `thing`
+## Decisions
+- something
+## Done when
+1. plain bullet
+"""
+
+    def test_numbering_across_sections(self):
+        items = dod_prepare.extract_criteria(self.BODY)
+        self.assertEqual([i["number"] for i in items], [1, 2, 3])
+        self.assertEqual(items[0]["text"], "First thing continued here")
+        self.assertFalse(items[0]["checked"])
+        self.assertTrue(items[1]["checked"])
+
+    def test_no_section(self):
+        self.assertEqual(dod_prepare.extract_criteria("## Goal\n- [ ] not criteria"), [])
+
+    def test_decisions_detected(self):
+        self.assertTrue(dod_prepare.has_decisions(self.BODY, []))
+        self.assertFalse(dod_prepare.has_decisions("## Goal", ["no heading"]))
+        self.assertTrue(dod_prepare.has_decisions("## Goal", ["## Decisions (Blake)\nfoo"]))
+
+
+class Sanitize(unittest.TestCase):
+    def test_mentions_html_and_secrets(self):
+        out = lib.sanitize("hi @bob <b>x</b> ghp_" + "a" * 30)
+        self.assertNotIn("@bob", out)
+        self.assertNotIn("<b>", out)
+        self.assertIn("redacted secret", out)
+
+    def test_models(self):
+        self.assertEqual(lib.resolve_model("sonnet"), "claude-sonnet-5-5")
+        self.assertEqual(lib.resolve_model("claude-haiku-5-5"), "claude-haiku-5-5")
+        for bad in ("opus", "claude-opus-5-5", "gpt-4", "", "claude-sonnet-5-5 --x"):
+            with self.assertRaises(ValueError):
+                lib.resolve_model(bad)
+
+
+class GuardTests(unittest.TestCase):
+    TEXT = "The importer must reject files larger than ten megabytes and report the failing row number to the coach."
+
+    def test_quote_is_redacted(self):
+        guard = lib.Guard([self.TEXT])
+        self.assertIn("redacted", guard.clean("Evidence: the importer must reject files larger than ten megabytes ok"))
+        self.assertEqual(guard.redactions, 1)
+
+    def test_code_evidence_passes(self):
+        guard = lib.Guard([self.TEXT])
+        self.assertEqual(guard.clean("src/importer/validate.ts rejects oversize uploads"), "src/importer/validate.ts rejects oversize uploads")
+        self.assertEqual(guard.redactions, 0)
+
+    def test_no_texts_no_guard(self):
+        self.assertEqual(lib.Guard([]).clean("anything goes"), "anything goes")
+
+
+GATE_BASE = dict(EVENT_NAME="pull_request", ACTION="opened", DRAFT="false", BASE_REF="staging", HEAD_REF="feat/x",
+                 HEAD_REPO="o/r", BASE_REPO="o/r", BODY="", CHANGES_BODY="false", CHANGES_BASE="false",
+                 REQUIRED_BASES="main,staging", REVIEWERS="[]", RELEASE_FROM="staging", RELEASE_TO="main",
+                 HAS_OAUTH="true", HAS_DOPPLER="true")
+
+
+def run_gate(**over):
+    env = dict(GATE_BASE, **over)
+    outputs = {}
+    with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(lib, "set_output", lambda k, v: outputs.__setitem__(k, v)):
+        gate.main()
+    return outputs
+
+
+class GateTests(unittest.TestCase):
+    def test_required_base_runs_and_ignores_skip_line(self):
+        out = run_gate(BODY="AI review skipped: because")
+        self.assertEqual((out["run"], out["kind"]), ("true", "run"))
+
+    def test_other_base_runs_by_default(self):
+        self.assertEqual(run_gate(BASE_REF="development")["run"], "true")
+
+    def test_other_base_skip_line(self):
+        out = run_gate(BASE_REF="development", BODY="text\nAI review skipped: docs only @bob\n")
+        self.assertEqual((out["run"], out["kind"]), ("false", "rule"))
+        self.assertIn("docs only", out["reason"])
+        self.assertNotIn("@bob", out["reason"])
+
+    def test_placeholder_skip_line_does_not_skip(self):
+        self.assertEqual(run_gate(BASE_REF="development", BODY="AI review skipped: <reason>")["run"], "true")
+
+    def test_draft(self):
+        out = run_gate(DRAFT="true")
+        self.assertEqual((out["run"], out["kind"]), ("false", "draft"))
+
+    def test_draft_beats_skip_and_required(self):
+        self.assertEqual(run_gate(DRAFT="true", BASE_REF="main")["kind"], "draft")
+
+    def test_title_only_edit_is_noop(self):
+        self.assertEqual(run_gate(ACTION="edited")["kind"], "noop")
+        self.assertEqual(run_gate(ACTION="edited", CHANGES_BODY="true")["kind"], "run")
+        self.assertEqual(run_gate(ACTION="edited", CHANGES_BASE="true")["kind"], "run")
+
+    def test_fork_or_missing_secrets(self):
+        self.assertEqual(run_gate(HEAD_REPO="x/r")["kind"], "nosecrets")
+        self.assertEqual(run_gate(HAS_DOPPLER="false")["kind"], "nosecrets")
+
+    def test_release_detection(self):
+        self.assertEqual(run_gate(BASE_REF="main", HEAD_REF="staging")["is_release"], "true")
+        self.assertEqual(run_gate(BASE_REF="main", HEAD_REF="feat")["is_release"], "false")
+        self.assertEqual(run_gate(BASE_REF="staging", HEAD_REF="staging")["is_release"], "false")
+
+    def test_not_a_pull_request(self):
+        with self.assertRaises(SystemExit):
+            run_gate(EVENT_NAME="issues")
+
+    def test_reviewers_validated(self):
+        ok = run_gate(REVIEWERS=json.dumps([{"name": "tests", "agent-file": ".claude/agents/r.md", "model": "haiku", "paths": ["src/**"]}]))
+        self.assertEqual(json.loads(ok["reviewers"])[0]["model"], "claude-haiku-5-5")
+        for bad in ('[{"name":"a","agent-file":"x.md","model":"opus"}]', '[{"name":"A b","agent-file":"x.md"}]',
+                    '[{"name":"a","agent-file":"../x.md"}]', '[{"name":"a","agent-file":"/x.md"}]', '{"a":1}', 'nope',
+                    '[{"name":"a","agent-file":"x"},{"name":"a","agent-file":"y"}]'):
+            with self.assertRaises(SystemExit, msg=bad):
+                run_gate(REVIEWERS=bad)
+
+
+def needs(kind="run", reason="", dod_result=None, dod_job="success", gate_result="success", detail="0 blocking"):
+    data = {"gate": {"result": gate_result, "outputs": {"kind": kind, "reason": reason}}}
+    if dod_result is not None or dod_job != "success":
+        data["definition-of-done"] = {"result": dod_job, "outputs": {"result": dod_result or "", "detail": detail}}
+    return data
+
+
+class SummaryTests(unittest.TestCase):
+    def test_pass_empty_reviewers(self):
+        self.assertEqual(summary.decide(needs(dod_result="pass"), [], {})[0], "success")
+
+    def test_warning_still_passes(self):
+        c, _, lines = summary.decide(needs(dod_result="warn"), [], {})
+        self.assertEqual(c, "success")
+        self.assertIn("Tickets", lines[0])
+
+    def test_dod_fail(self):
+        reviewers = [{"name": "tests"}]
+        c, _, lines = summary.decide(needs(dod_result="fail", dod_job="failure"), reviewers, {})
+        self.assertEqual(c, "failure")
+        self.assertIn("not run: definition of done failed", lines[1])
+
+    def test_dod_crashed(self):
+        self.assertEqual(summary.decide(needs(dod_result="", dod_job="failure"), [], {})[0], "failure")
+
+    def test_draft_and_rule_are_neutral(self):
+        c, _, lines = summary.decide(needs(kind="draft", reason="Draft pull request."), [], {})
+        self.assertEqual(c, "neutral")
+        c, _, lines = summary.decide(needs(kind="rule", reason="docs only"), [], {})
+        self.assertEqual(c, "neutral")
+        self.assertIn("docs only", lines[0])
+
+    def test_noop_reports_nothing(self):
+        self.assertIsNone(summary.decide(needs(kind="noop"), [], {}))
+
+    def test_gate_failure(self):
+        self.assertEqual(summary.decide(needs(gate_result="failure"), [], {})[0], "failure")
+
+    def test_reviews(self):
+        reviewers = [{"name": "a"}, {"name": "b"}, {"name": "c"}]
+        res = {"a": {"result": "pass", "detail": "x"}, "b": {"result": "skipped", "detail": "not run: no paths"}}
+        c, _, lines = summary.decide(needs(dod_result="pass"), reviewers, res)
+        self.assertEqual(c, "failure")  # c produced nothing
+        self.assertIn("no result", lines[3])
+        res["c"] = {"result": "pass", "detail": ""}
+        self.assertEqual(summary.decide(needs(dod_result="pass"), reviewers, res)[0], "success")
+        res["c"] = {"result": "fail", "detail": "1 blocking"}
+        self.assertEqual(summary.decide(needs(dod_result="pass"), reviewers, res)[0], "failure")
+
+
+class Globs(unittest.TestCase):
+    def test_globs(self):
+        m = review_prepare.matches_any
+        self.assertTrue(m("src/hexagon/a/b.ts", ["src/hexagon/**"]))
+        self.assertTrue(m("src/a.ts", ["src/**/*.ts"]))
+        self.assertFalse(m("src/a/b.js", ["src/**/*.ts"]))
+        self.assertFalse(m("lib/a.ts", ["src/**"]))
+        self.assertTrue(m("README.md", ["*.md"]))
+        self.assertFalse(m("docs/README.md", ["*.md"]))
+
+    def test_frontmatter(self):
+        self.assertEqual(review_prepare.strip_frontmatter("---\nname: x\n---\nBody"), "Body")
+        self.assertEqual(review_prepare.strip_frontmatter("Body"), "Body")
+
+
+class Evaluate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.out = os.path.join(self.tmp, "out")
+        os.makedirs(os.path.join(self.out, "tickets"))
+        text = "# Ticket\nThe importer must reject files larger than ten megabytes and report the failing row number."
+        with open(os.path.join(self.out, "tickets", "t.md"), "w") as fh:
+            fh.write(text)
+        lib.write_json(os.path.join(self.out, "criteria.json"), [
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True,
+             "criteria": [{"number": 1, "checked": False, "text": "a"}, {"number": 2, "checked": False, "text": "b"}]}])
+        lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "tickets"})
+        lib.write_json(os.path.join(self.out, "problems.json"), [])
+        self.posted = []
+
+    def run_eval(self, result, caller_private="false", mode=None):
+        exec_file = os.path.join(self.tmp, "exec.json")
+        with open(exec_file, "w") as fh:
+            json.dump([{"type": "system"}, {"type": "result", "structured_output": result}] if result is not None else [], fh)
+        if mode:
+            lib.write_json(os.path.join(self.out, "mode.json"), {"mode": mode})
+        outputs = {}
+        env = dict(REPO="o/r", PR_NUMBER="5", HEAD_SHA="abcdef1234", OUT=self.out, EXEC_FILE=exec_file, MODEL="m", CALLER_PRIVATE=caller_private)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(lib, "set_output", lambda k, v: outputs.__setitem__(k, v)), \
+                mock.patch.object(lib, "upsert_comment", lambda repo, pr, marker, body, token=None: self.posted.append(body) or "url"):
+            try:
+                dod_evaluate.main()
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        return outputs, code
+
+    def good(self, **kw):
+        base = {"decision": "pass", "summary": "ok", "criteria": [
+            {"ticket": "o/lcs-ops#2", "number": 1, "verdict": "met", "evidence": "src/a.ts handles it"},
+            {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "human", "evidence": "verified after deploy"}],
+            "decision_conflicts": [], "blocking_issues": [], "suggestions": [], "out_of_scope": []}
+        base.update(kw)
+        return base
+
+    def test_pass_lists_human_items(self):
+        out, code = self.run_eval(self.good())
+        self.assertEqual((out["result"], code), ("pass", 0))
+        self.assertIn("criterion 2", self.posted[0])
+        self.assertIn("Listed, not blocking", self.posted[0])
+
+    def test_not_met_blocks(self):
+        r = self.good()
+        r["criteria"][0]["verdict"] = "not_met"
+        out, code = self.run_eval(r)
+        self.assertEqual((out["result"], code), ("fail", 1))
+
+    def test_missing_criterion_blocks(self):
+        r = self.good()
+        r["criteria"].pop()
+        self.assertEqual(self.run_eval(r)[0]["result"], "fail")
+
+    def test_conflict_and_blocking_issue(self):
+        out, _ = self.run_eval(self.good(decision_conflicts=[{"ticket": "o/lcs-ops#2", "ref": "decision about X", "evidence": "changes X"}]))
+        self.assertEqual(out["result"], "fail")
+        out, _ = self.run_eval(self.good(blocking_issues=["does not touch Y"]))
+        self.assertEqual(out["result"], "fail")
+
+    def test_model_fail_without_reason_still_fails(self):
+        self.assertEqual(self.run_eval(self.good(decision="fail"))[0]["result"], "fail")
+
+    def test_no_output_is_error(self):
+        out, code = self.run_eval(None)
+        self.assertEqual((out["result"], code), ("error", 1))
+
+    def test_no_ticket_warns_but_passes(self):
+        lib.write_json(os.path.join(self.out, "criteria.json"), [])
+        out, code = self.run_eval(self.good(criteria=[]), mode="no-tickets")
+        self.assertEqual((out["result"], code), ("warn", 0))
+        self.assertIn("No `Tickets:` line", self.posted[0])
+
+    def test_public_repo_redacts_quotes(self):
+        r = self.good()
+        r["criteria"][0]["evidence"] = "It says the importer must reject files larger than ten megabytes"
+        self.run_eval(r, caller_private="false")
+        self.assertNotIn("ten megabytes", self.posted[0])
+        self.assertIn("redacted", self.posted[0])
+
+    def test_private_repo_not_redacted(self):
+        r = self.good()
+        r["criteria"][0]["evidence"] = "It says the importer must reject files larger than ten megabytes"
+        self.run_eval(r, caller_private="true")
+        self.assertIn("ten megabytes", self.posted[0])
+
+    def test_mechanical_problems_block(self):
+        lib.write_json(os.path.join(self.out, "problems.json"), ["Ticket `o/x#9` could not be read (404)."])
+        self.assertEqual(self.run_eval(self.good())[0]["result"], "fail")
+
+
+if __name__ == "__main__":
+    unittest.main()
