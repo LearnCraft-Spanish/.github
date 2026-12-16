@@ -171,7 +171,8 @@ jobs:
           claude_args: |
             --model ${{ needs.gate.outputs.dod_model }}
             --max-turns 40
-            --allowedTools "Read(//home/runner/work/**),Grep,Glob"
+            --allowedTools "Read(//home/runner/work/**),Grep(//home/runner/work/**),Glob(//home/runner/work/**)"
+            --disallowedTools "Read(//home/runner/work/_temp/_runner_file_commands/**),Read(//home/runner/work/_temp/_github_workflow/**),Read(//home/runner/work/_temp/_github_home/**),Read(//proc/**)"
             --json-schema '${{ steps.prepare.outputs.schema }}'
 
       - name: Verdict and comment
@@ -250,7 +251,8 @@ jobs:
           claude_args: |
             --model ${{ matrix.reviewer.model }}
             --max-turns 40
-            --allowedTools "Read(//home/runner/work/**),Grep,Glob"
+            --allowedTools "Read(//home/runner/work/**),Grep(//home/runner/work/**),Glob(//home/runner/work/**)"
+            --disallowedTools "Read(//home/runner/work/_temp/_runner_file_commands/**),Read(//home/runner/work/_temp/_github_workflow/**),Read(//home/runner/work/_temp/_github_home/**),Read(//proc/**)"
             --json-schema '${{ steps.prepare.outputs.schema }}'
 
       - name: Verdict and comment
@@ -273,6 +275,7 @@ jobs:
           name: ai-review-result-${{ matrix.reviewer.name }}
           path: ${{ runner.temp }}/ai-review/result.json
           retention-days: 3
+          overwrite: true
           if-no-files-found: ignore
 
   # ------------------------------------------------------- the required check

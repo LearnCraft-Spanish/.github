@@ -138,7 +138,8 @@ Checked against the source of v1.0.298 (pinned by commit SHA) and confirmed on r
 - `LCS_ISSUES_READ_TOKEN` expires (2027-01-05 at the time of writing). When it does, every PR that names a ticket fails definition of done with "could not be read (401)". Rotate it in Doppler.
 - Dependabot and fork PRs have no repository secrets, so `AI Review` fails for them. This is out of scope and not handled (a skip line on a non-required base does not help there either).
 - Skipped matrix legs show with the raw name `Review (${{ matrix.reviewer.name }})` in the checks list. Cosmetic.
-- The model's read tool is limited to the runner work directory, which includes the PR's own checkout. Claude Code loads project settings from that checkout, but a same-repo PR can already change the workflow itself, so this adds no new access.
+- The model's tools are Read, Grep and Glob only, each limited to the runner work directory (so not `/proc`, where the OAuth token lives), with the runner's own file-command and workflow-file folders denied. The work directory includes the PR's own checkout. Claude Code loads project settings from that checkout, but a same-repo PR can already change the workflow itself, so this adds no new access.
+- The private-text check only sees ticket lines of 3 or more words and ASCII-style word characters; very short lines and non-Latin scripts are not covered. It over-redacts short common lines, which fails safe.
 - Reviews on very large PRs see a truncated diff (400 KB) and read the checked-out files for the rest.
 
 ## Development

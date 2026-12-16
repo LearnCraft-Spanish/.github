@@ -33,8 +33,8 @@ VERDICT_LABEL = {"met": "✅ Met", "not_met": "❌ Not met", "human": "🧑 Need
 
 # Release PRs: the checkbox state is the evidence. An unticked item that asks for
 # verification in a deployed environment always blocks, whatever the model says.
-_VERIFY = r"(?:verif|confirm|test|check|observ|smoke|works?\b|validat)\w*"
-_ENV = r"(?:staging|production|prod\b|deployed|live\b)"
+_VERIFY = r"(?:\b(?:verif|confirm|test|check|observ|smoke|qa|validat)\w*|\bworks?\b)"
+_ENV = r"(?:\bstag(?:e|ing)\b|\bproduction\b|\bprod\b|\bdeployed\b|\blive\b)"
 STAGING_VERIFICATION_RE = re.compile(rf"{_VERIFY}.{{0,50}}{_ENV}|{_ENV}.{{0,50}}{_VERIFY}", re.IGNORECASE)
 
 
@@ -67,8 +67,8 @@ def main():
     if not caller_private:
         for ticket in tickets:
             if ticket.get("repo_private", True):
-                with open(os.path.join(out, ticket["file"]), encoding="utf-8") as fh:
-                    private_texts.append(lib.ticket_prose(fh.read()))
+                with open(os.path.join(out, ticket["guard_file"]), encoding="utf-8") as fh:
+                    private_texts.append(fh.read())
     canonical = {t["ticket"].lower(): t["ticket"] for t in tickets}
     guard = lib.Guard(private_texts)
     clean = guard.clean

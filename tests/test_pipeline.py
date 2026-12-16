@@ -284,11 +284,6 @@ class GuardGaps(unittest.TestCase):
         text = "src/hexagon/application/units/Foo/useFoo.ts changed; LearnCraft-Spanish/lcs-ops#26 is the master"
         self.assertEqual(g.clean(text), text)
 
-    def test_ticket_prose_drops_header_lines(self):
-        body = "# Ticket o/lcs-ops#35\nTitle: Tag spellings\nState: open\nLabels: x\n\n## Ticket body\nHello world"
-        self.assertEqual(lib.ticket_prose(body).split("\n")[0], "Tag spellings")
-        self.assertNotIn("State", lib.ticket_prose(body))
-
     def test_ref_parsing_rejects_dot_segments(self):
         self.assertEqual(lib.parse_tickets("Tickets: ./..#3", "o/r")[0], [])
         self.assertEqual(lib.parse_tickets("Tickets: o/.github#3", "o/r")[0], [("o/.github", 3)])
@@ -302,8 +297,11 @@ class Evaluate(unittest.TestCase):
         text = "# Ticket\nThe importer must reject files larger than ten megabytes and report the failing row number."
         with open(os.path.join(self.out, "tickets", "t.md"), "w") as fh:
             fh.write(text)
+        os.makedirs(os.path.join(self.out, "guard"))
+        with open(os.path.join(self.out, "guard", "t.txt"), "w") as fh:
+            fh.write(text)
         lib.write_json(os.path.join(self.out, "criteria.json"), [
-            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True,
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "guard_file": "guard/t.txt", "repo_private": True,
              "criteria": [{"number": 1, "checked": False, "text": "a"}, {"number": 2, "checked": False, "text": "b"}]}])
         lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "tickets"})
         lib.write_json(os.path.join(self.out, "problems.json"), [])
@@ -405,14 +403,14 @@ class Evaluate(unittest.TestCase):
 
     def test_ticket_without_checklist_gets_a_suggestion(self):
         lib.write_json(os.path.join(self.out, "criteria.json"), [
-            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True, "criteria": []}])
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "guard_file": "guard/t.txt", "repo_private": True, "criteria": []}])
         out, code = self.run_eval(self.good(criteria=[]), caller_private="true")
         self.assertEqual((out["result"], code), ("pass", 0))
         self.assertIn("no `## Acceptance criteria`", self.posted[0])
 
     def set_release(self, texts):
         lib.write_json(os.path.join(self.out, "criteria.json"), [
-            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "repo_private": True,
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "guard_file": "guard/t.txt", "repo_private": True,
              "criteria": [{"number": i + 1, "checked": c, "text": t} for i, (c, t) in enumerate(texts)]}])
         lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "release"})
 
@@ -432,6 +430,21 @@ class Evaluate(unittest.TestCase):
         self.set_release([(False, "PR to staging open"), (False, "Docs updated")])
         self.assertEqual(self.run_eval(self.crit("met", "human"), caller_private="true")[0]["result"], "pass")
         self.assertEqual(self.run_eval(self.crit("human", "not_met"), caller_private="true")[0]["result"], "fail")
+
+    def test_release_regex(self):
+        rx = dod_evaluate.STAGING_VERIFICATION_RE
+        for yes in ("Verified in staging", "QA'd in staging", "Manually QA on stage", "confirm it works in production", "Staging smoke test passes"):
+            self.assertTrue(rx.search(yes), yes)
+        for no in ("latest production config", "alive check", "PR to staging open", "Blake merges it", "Docs updated"):
+            self.assertFalse(rx.search(no), no)
+
+    def test_ticket_line_starting_like_a_header_is_still_guarded(self):
+        with open(os.path.join(self.out, "guard", "t.txt"), "w") as fh:
+            fh.write("State: the nightly importer must reject malformed uploads outright")
+        r = self.good()
+        r["criteria"][0]["evidence"] = "the nightly importer must reject malformed uploads"
+        self.run_eval(r, caller_private="false")
+        self.assertIn("redacted", self.posted[0])
 
     def test_mechanical_problems_block(self):
         lib.write_json(os.path.join(self.out, "problems.json"), ["Ticket `o/x#9` could not be read (404)."])

@@ -205,16 +205,6 @@ def _contains(words, phrase):
     return any(tuple(words[i : i + n]) == phrase for i in range(len(words) - n + 1))
 
 
-def ticket_prose(file_text):
-    """The ticket wording in a prepared ticket file, without the file's own header lines."""
-    keep = []
-    for line in file_text.splitlines():
-        if line.startswith(("# Ticket ", "State:", "Labels:", "## Ticket ", "### Comment by")):
-            continue
-        keep.append(line[len("Title: "):] if line.startswith("Title: ") else line)
-    return "\n".join(keep)
-
-
 def build_shingles(texts):
     """Return (set of SHINGLE-word windows, set of whole short lines of MIN_PHRASE..SHINGLE-1 words)."""
     shingles, phrases = set(), set()

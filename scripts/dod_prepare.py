@@ -76,7 +76,9 @@ def fetch_ticket(repo, number, token, repo_private_cache):
     issue = lib.gh(f"repos/{repo}/issues/{number}", token=token)
     if "pull_request" in issue:
         raise lib.GhError(0, "is a pull request, not a ticket")
-    comments = lib.gh(f"repos/{repo}/issues/{number}/comments?per_page=100", token=token) or []
+    comments = lib.gh(f"repos/{repo}/issues/{number}/comments?per_page=100", token=token, paginate=True) or []
+    if len(comments) > MAX_COMMENTS:
+        lib.annotate("warning", f"Ticket {lib.ref_name(repo, number)} has {len(comments)} comments; only the first {MAX_COMMENTS} are read.")
     if repo not in repo_private_cache:
         repo_private_cache[repo] = bool(lib.gh(f"repos/{repo}", token=token).get("private", True))
     return issue, comments[:MAX_COMMENTS]
@@ -105,9 +107,16 @@ def write_ticket(out, ref, issue, comments, private):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(parts))
+    # The ticket's own wording (title, body, comments) for the private-text guard, with no
+    # generated header lines, so nothing a ticket author wrote is ever left out of the check.
+    guard_path = os.path.join(out, "guard", lib.ref_slug(repo, number) + ".txt")
+    os.makedirs(os.path.dirname(guard_path), exist_ok=True)
+    with open(guard_path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join([issue.get("title", ""), body, *texts]))
     return {
         "ticket": lib.ref_name(repo, number),
         "file": f"tickets/{lib.ref_slug(repo, number)}.md",
+        "guard_file": f"guard/{lib.ref_slug(repo, number)}.txt",
         "state": issue.get("state"),
         "repo_private": private,
         "criteria": extract_criteria(body),
