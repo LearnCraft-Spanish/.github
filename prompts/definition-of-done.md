@@ -53,8 +53,8 @@ action, verification in a running environment).
 
 Criteria about files or docs this PR does not touch but that already satisfy them count as `met`.
 If a criterion obviously belongs to a different PR of the same ticket (for example, the ticket
-is split across several PRs and the PR body says which part this is), mark it `human` with
-`human_reason` `other_pr`. Do not use that to dodge criteria this PR claims to cover.
+is split across several PRs and the PR body says which part this is), or to a different repository
+than the one this PR changes, mark it `human` with `human_reason` `other_pr`. Do not use that to dodge criteria this PR claims to cover.
 
 Decisions: read each ticket's `## Decisions` / "Decided" sections (in the body and in comments).
 If the diff contradicts a decision, add an entry to `decision_conflicts` (`ref` is a short label
