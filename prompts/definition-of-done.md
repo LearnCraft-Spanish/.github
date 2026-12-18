@@ -80,7 +80,8 @@ description, unrelated changes) in `suggestions`.
 
 This is a release PR from the staging branch to the main branch. The code was reviewed on each
 PR already, so do not re-review the diff. `mode.json` lists the PRs in the release and each PR's
-AI Review result (already enforced mechanically). For every criterion of every ticket in
+AI Review result (already enforced mechanically; a PR marked `before_since` predates this pipeline
+and is not a problem, so do not report it). For every criterion of every ticket in
 `criteria.json`:
 
 - It is `met` when its checkbox is ticked.

@@ -4,12 +4,14 @@ Private ticket text only ever goes into files under OUT. It is never put in an
 action input, an environment variable, a log line or a comment.
 
 Environment: GH_TOKEN (the workflow token), TICKET_TOKEN (cross-repo read-only
-Issues token), REPO, PR_NUMBER, OUT, IS_RELEASE, RELEASE_FROM, RELEASE_TO.
+Issues token), REPO, PR_NUMBER, OUT, IS_RELEASE, RELEASE_FROM, RELEASE_TO,
+RELEASE_SINCE (optional ISO 8601 time: PRs merged before it are not checked).
 """
 
 import os
 import re
 import sys
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(__file__))
 import lib  # noqa: E402
@@ -124,8 +126,21 @@ def write_ticket(out, ref, issue, comments, private):
     }
 
 
-def release_evidence(repo, pr_number, token, release_from, own_refs):
-    """Which PRs went into this release, and did each pass its AI Review check?"""
+def parse_time(text):
+    """ISO 8601 time with an offset or a trailing Z, or None if it is not one."""
+    try:
+        value = datetime.fromisoformat((text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value if value.tzinfo else None
+
+
+def release_evidence(repo, pr_number, token, release_from, own_refs, since=None):
+    """Which PRs went into this release, and did each pass its AI Review check?
+
+    A PR merged before `since` (a timezone-aware datetime) predates the pipeline:
+    it is listed with `before_since` and its check and tickets are not looked up.
+    """
     commits = lib.gh(f"repos/{repo}/pulls/{pr_number}/commits?per_page=100", token=token, paginate=True) or []
     prs, seen = [], set()
     for commit in commits[-MAX_RELEASE_COMMITS:]:
@@ -134,6 +149,10 @@ def release_evidence(repo, pr_number, token, release_from, own_refs):
             if number in seen or number == pr_number or not pr.get("merged_at"):
                 continue
             seen.add(number)
+            merged = parse_time(pr["merged_at"])
+            if since and merged and merged < since:
+                prs.append({"number": number, "ai_review": "not checked", "before_since": True, "tickets": [], "_refs": []})
+                continue
             refs, _, _ = lib.parse_tickets(pr.get("body"), repo)
             runs = lib.gh(
                 f"repos/{repo}/commits/{pr['head']['sha']}/check-runs?check_name=AI%20Review&filter=latest&per_page=10",
@@ -160,6 +179,8 @@ def release_problems(prs):
     """One line per kind of bad AI Review result, not one line per PR."""
     by_state = {}
     for item in prs:
+        if item.get("before_since"):
+            continue
         if item["ai_review"] != "success":
             by_state.setdefault(item["ai_review"], []).append(item["number"])
     problems = []
@@ -190,7 +211,16 @@ def main():
 
     prs = []
     if is_release:
-        prs, refs, truncated = release_evidence(repo, pr_number, token, os.environ.get("RELEASE_FROM", "staging"), refs)
+        since_text = os.environ.get("RELEASE_SINCE", "").strip()
+        since = parse_time(since_text) if since_text else None
+        if since_text and not since:
+            problems.append(
+                f"`release-since` is `{lib.sanitize(since_text, 60)}`, which is not an ISO 8601 time with a timezone "
+                "(for example `2026-12-16T19:00:00Z`); every PR was checked."
+            )
+        prs, refs, truncated = release_evidence(
+            repo, pr_number, token, os.environ.get("RELEASE_FROM", "staging"), refs, since=since
+        )
         mode_info["release_prs"] = [{k: v for k, v in p.items() if k != "_refs"} for p in prs]
         if truncated:
             problems.append(f"The release has more than {MAX_RELEASE_COMMITS} commits; only the newest are checked.")
