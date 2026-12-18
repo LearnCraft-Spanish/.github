@@ -27,6 +27,12 @@ on:
         description: Base branch of a release PR.
         type: string
         default: main
+      release-since:
+        description: >-
+          ISO 8601 time with a timezone (e.g. 2026-12-16T19:00:00Z). On a release PR, PRs merged before it
+          predate this pipeline and need no AI Review result. Empty: every PR in the release is checked.
+        type: string
+        default: ""
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -143,6 +149,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           IS_RELEASE: ${{ needs.gate.outputs.is_release }}
           RELEASE_FROM: ${{ inputs.release-from }}
+          RELEASE_SINCE: ${{ inputs.release-since }}
         run: |
           if [ -z "$TICKET_TOKEN" ]; then
             echo "::error::LCS_ISSUES_READ_TOKEN was not found in the Doppler config behind DOPPLER_TOKEN."

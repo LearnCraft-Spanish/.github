@@ -106,6 +106,66 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(truncated)
 
 
+    def test_release_since_skips_older_prs_and_their_tickets(self):
+        def fake_gh(path, token=None, **kw):
+            if "/pulls/7/commits" in path:
+                return [{"sha": "c1"}, {"sha": "c2"}]
+            if path.startswith("repos/o/r/commits/c1/pulls"):
+                return [{"number": 3, "merged_at": "2026-12-14T21:29:09Z", "body": "Tickets: #11", "head": {"sha": "h3"}}]
+            if path.startswith("repos/o/r/commits/c2/pulls"):
+                return [{"number": 4, "merged_at": "2026-12-16T19:21:54Z", "body": "Tickets: #12", "head": {"sha": "h4"}}]
+            if "check-runs" in path:
+                self.assertNotIn("/h3/", path)
+                return {"check_runs": []}
+            raise AssertionError(path)
+
+        since = dod_prepare.parse_time("2026-12-16T19:00:00Z")
+        with mock.patch.object(lib, "gh", fake_gh):
+            prs, tickets, _ = dod_prepare.release_evidence("o/r", 7, "t", "staging", [], since=since)
+        self.assertTrue(prs[0]["before_since"])
+        self.assertEqual(prs[1]["ai_review"], "missing")
+        self.assertEqual(tickets, [("o/r", 12)])
+        problems = dod_prepare.release_problems(prs)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("#4", problems[0])
+        self.assertNotIn("#3", problems[0])
+
+    def test_parse_time(self):
+        self.assertIsNotNone(dod_prepare.parse_time("2026-12-16T19:00:00Z"))
+        self.assertIsNotNone(dod_prepare.parse_time("2026-12-16T13:00:00-06:00"))
+        self.assertIsNone(dod_prepare.parse_time("2026-12-16"))
+        self.assertIsNone(dod_prepare.parse_time("yesterday"))
+
+
+    def run_release_main(self, since_text):
+        seen = {}
+
+        def fake_evidence(repo, pr_number, token, release_from, refs, since=None):
+            seen["since"] = since
+            return [], refs, False
+
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {
+            "REPO": "o/r", "PR_NUMBER": "7", "OUT": out, "GH_TOKEN": "t", "TICKET_TOKEN": "t",
+            "IS_RELEASE": "true", "RELEASE_FROM": "staging", "RELEASE_SINCE": since_text,
+        }), mock.patch.object(lib, "fetch_pr_material", lambda *a, **k: ({"body": ""}, None)), \
+                mock.patch.object(lib, "set_output", lambda *a, **k: None), \
+                mock.patch.object(dod_prepare, "release_evidence", fake_evidence):
+            dod_prepare.main()
+            problems = lib.read_json(os.path.join(out, "problems.json"), [])
+        return seen["since"], problems
+
+    def test_release_since_env_reaches_release_evidence(self):
+        since, problems = self.run_release_main("2026-12-16T19:00:00Z")
+        self.assertEqual(since, dod_prepare.parse_time("2026-12-16T19:00:00Z"))
+        self.assertEqual(problems, [])
+
+    def test_malformed_release_since_blocks_and_checks_every_pr(self):
+        since, problems = self.run_release_main("2026-12-16")
+        self.assertIsNone(since)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("release-since", problems[0])
+
+
 class Sanitize(unittest.TestCase):
     def test_mentions_html_and_secrets(self):
         out = lib.sanitize("hi @bob <b>x</b> ghp_" + "a" * 30)
