@@ -174,6 +174,62 @@ class Sanitize(unittest.TestCase):
         self.assertNotIn("<b>", out)
         self.assertIn("redacted secret", out)
 
+    def test_code_spans_are_left_literal(self):
+        out = lib.sanitize("use `vi.fn<(v: boolean) => void>()` or <b>x</b> and `@team`", spans=True)
+        self.assertIn("`vi.fn<(v: boolean) => void>()`", out)
+        self.assertIn("`@team`", out)
+        self.assertNotIn("<b>", out)
+        self.assertIn("&lt;b&gt;", out)
+
+    def test_unmatched_backtick_does_not_shield_html(self):
+        out = lib.sanitize("a ` <script>x</script> @bob", spans=True)
+        self.assertNotIn("<script>", out)
+        self.assertNotIn("@bob", out)
+
+    def test_double_backtick_span(self):
+        out = lib.sanitize("see ``a ` <b> c`` then <i>", spans=True)
+        self.assertIn("``a ` <b> c``", out)
+        self.assertNotIn("<i>", out)
+
+    def test_escaped_backtick_turns_span_detection_off(self):
+        for text in ("\\`<img src=x onerror=1>\\`", "a\\`@bob\\`", "`ok` then \\`<b>\\`"):
+            out = lib.sanitize(text, spans=True)
+            self.assertNotIn("<img", out, text)
+            self.assertNotIn("<b>", out, text)
+            self.assertNotIn("@bob", out, text)
+
+    def test_text_the_caller_wraps_in_backticks_is_fully_escaped(self):
+        out = lib.sanitize("x` <img src=x> `", spans=False)
+        self.assertNotIn("<img", out)
+        self.assertEqual(lib.sanitize("`a<b`", spans=False), "'a&lt;b'")
+
+    def test_unmatched_backticks_cannot_pair_with_the_callers_text(self):
+        # `ref` then `evidence` on one line (the DoD conflicts list), and a path then a finding.
+        ref, evidence = lib.sanitize("see ``", spans=True), lib.sanitize("``x<img src=x>``", spans=True)
+        self.assertNotIn("`", ref)
+        line = f"- `t`: {ref}. {evidence}"
+        self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
+        where = f"`{lib.sanitize('x`', 200, spans=False)}` "
+        line = where + lib.sanitize("``<img src=x>``", spans=True)
+        self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
+
+    def test_default_is_safe_inside_the_callers_backticks(self):
+        # A Tickets: token is wrapped in backticks by the caller; its own backticks must not pair.
+        for token in ("a`<img/src=x/onerror=1>`b", "a`@bob`b"):
+            refs, problems, found = lib.parse_tickets(f"Tickets: {token}\n", "o/r")
+            for line in problems + [lib.sanitize(p, 400, spans=True) for p in problems]:
+                plain = "".join(seg for code, seg in lib.split_code_spans(line) if not code)
+                self.assertNotIn("<img", plain, line)
+                self.assertNotIn("@bob", plain, line)
+        self.assertNotIn("`", lib.sanitize("use `x`"))
+
+    def test_truncation_cannot_open_a_code_span(self):
+        # The closing backtick is cut off, so <b> is no longer inside a code span.
+        out = lib.sanitize("`ab <b>cd</b> " + "x" * 30 + "`", 20, spans=True)
+        self.assertNotIn("<b>", out)
+        self.assertIn("&lt;b&gt;", out)
+        self.assertTrue(out.endswith("\u2026"))
+
     def test_models(self):
         self.assertEqual(lib.resolve_model("sonnet"), "claude-sonnet-5-5")
         self.assertEqual(lib.resolve_model("claude-haiku-5-5"), "claude-haiku-5-5")
@@ -276,7 +332,7 @@ class GateTests(unittest.TestCase):
 
 
 class ReviewEvaluateAdvisory(unittest.TestCase):
-    def run_eval(self, advisory, verdict):
+    def run_eval(self, advisory, verdict, authority=None):
         reviewer = {"name": "tests", "model": "claude-sonnet-5-5", "advisory": advisory}
         comments = []
         with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {
@@ -286,6 +342,8 @@ class ReviewEvaluateAdvisory(unittest.TestCase):
                 mock.patch.object(lib, "upsert_comment", lambda repo, pr, key, body, **k: comments.append(body)), \
                 mock.patch.object(lib, "annotate", lambda *a, **k: None), \
                 mock.patch.object(lib, "append_step_summary", lambda *a, **k: None):
+            if authority is not None:
+                lib.write_json(os.path.join(out, "authority.json"), authority)
             try:
                 review_evaluate.main()
                 exited = False
@@ -317,6 +375,48 @@ def needs(kind="run", reason="", dod_result=None, dod_job="success", gate_result
     if dod_result is not None or dod_job != "success":
         data["definition-of-done"] = {"result": dod_job, "outputs": {"result": dod_result or "", "detail": detail}}
     return data
+
+
+class ReviewAuthority(unittest.TestCase):
+    def test_unread_matches_by_suffix_and_keeps_dot_folders(self):
+        authority = ["documentation/TESTING_STANDARDS.md", ".claude/skills/write-hexagon-test/SKILL.md", "src/B.md"]
+        read = ["/home/runner/work/r/r/documentation/TESTING_STANDARDS.md", "./.claude/skills/write-hexagon-test/SKILL.md"]
+        self.assertEqual(review_evaluate.unread_authority(authority, read), ["src/B.md"])
+
+    def test_comment_names_unread_authority(self):
+        verdict = {"summary": "s", "findings": [], "read": ["documentation/A.md"]}
+        _, _, comments = ReviewEvaluateAdvisory().run_eval(True, verdict, ["documentation/A.md", "documentation/B.md"])
+        self.assertIn("did not report reading `documentation/B.md`", comments[0])
+        self.assertNotIn("`documentation/A.md`", comments[0])
+
+    def test_no_note_when_all_read(self):
+        verdict = {"summary": "s", "findings": [], "read": ["documentation/A.md"]}
+        _, _, comments = ReviewEvaluateAdvisory().run_eval(True, verdict, ["documentation/A.md"])
+        self.assertNotIn("did not report reading", comments[0])
+
+
+class PromptLimits(unittest.TestCase):
+    """The prompts must state the same limits the scripts cut at."""
+
+    def read(self, name):
+        with open(os.path.join(HERE, "..", "prompts", name), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_reviewer_prompt_states_limits(self):
+        text = self.read("reviewer.md")
+        self.assertIn(f"at most {lib.REVIEW_LIMITS['summary']} characters", text)
+        self.assertIn(f"at most {lib.REVIEW_LIMITS['finding']} characters", text)
+
+    def test_dod_prompt_states_limits(self):
+        text = self.read("definition-of-done.md")
+        for value in lib.DOD_LIMITS.values():
+            self.assertIn(f"at most {value}", text)
+
+    def test_schemas_are_shell_safe(self):
+        # The workflow passes each schema inside single quotes.
+        for name in ("reviewer.json", "definition-of-done.json"):
+            with open(os.path.join(HERE, "..", "schemas", name), encoding="utf-8") as fh:
+                self.assertNotIn("'", fh.read(), name)
 
 
 class SummaryTests(unittest.TestCase):
@@ -386,6 +486,30 @@ class Globs(unittest.TestCase):
     def test_frontmatter(self):
         self.assertEqual(review_prepare.strip_frontmatter("---\nname: x\n---\nBody"), "Body")
         self.assertEqual(review_prepare.strip_frontmatter("Body"), "Body")
+
+    def test_authority_docs_resolve_relative_to_the_agent_file(self):
+        text = (
+            "- [`TESTING_STANDARDS.md`](../../documentation/TESTING_STANDARDS.md): policy\n"
+            "- [rules](../../src/hexagon/testing/BOUNDARIES.md#what-test-and-mock-files-may-import)\n"
+            "- [skill](../skills/write-hexagon-test/SKILL.md) and [again](../../documentation/TESTING_STANDARDS.md)\n"
+            "- [web](https://example.com/x.md), [outside](../../../other/X.md), [code](../../src/a.ts)\n"
+            "- ![img](../../docs/pic.md), [gone](../../documentation/DELETED.md)\n"
+            "```\n[fenced](../../documentation/FENCED.md)\n```\n"
+        )
+        with tempfile.TemporaryDirectory() as root:
+            for rel in ("documentation/TESTING_STANDARDS.md", "src/hexagon/testing/BOUNDARIES.md",
+                        ".claude/skills/write-hexagon-test/SKILL.md", "docs/pic.md", "documentation/FENCED.md"):
+                os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                open(os.path.join(root, rel), "w").close()
+            docs = review_prepare.authority_docs(text, ".claude/agents/review-tests.md", root=root)
+        self.assertEqual(
+            docs,
+            [
+                "documentation/TESTING_STANDARDS.md",
+                "src/hexagon/testing/BOUNDARIES.md",
+                ".claude/skills/write-hexagon-test/SKILL.md",
+            ],
+        )
 
 
 class GuardGaps(unittest.TestCase):
@@ -511,6 +635,15 @@ class Evaluate(unittest.TestCase):
         self.run_eval(r, caller_private="true")
         self.assertIn("happens after merge", self.posted[0])
         self.assertNotIn("whatever", self.posted[0])
+
+    def test_judgement_call_is_listed_for_a_human_and_does_not_block(self):
+        r = self.good()
+        r["criteria"][1].update(verdict="human", evidence="n/a", human_reason="judgement")
+        r["suggestions"] = ["`src/a.test.tsx:12` asserts an inline width; a human should decide."]
+        self.run_eval(r, caller_private="true")
+        self.assertIn("a judgement call for a human", self.posted[0])
+        self.assertIn("src/a.test.tsx:12", self.posted[0])
+        self.assertNotIn("Failed", self.posted[0])
 
     def test_pass_lists_human_items(self):
         out, code = self.run_eval(self.good())

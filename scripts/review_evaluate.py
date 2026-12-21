@@ -21,6 +21,13 @@ ICON = {"pass": "✅", "fail": "❌", "error": "❌"}
 SEVERITY = {"blocking": "❌ Blocking", "suggestion": "💡 Suggestion", "question": "❓ Question"}
 
 
+def unread_authority(authority, read):
+    """Authority documents the reviewer did not report reading. A read path matches by suffix,
+    so `/home/runner/work/repo/repo/documentation/X.md` counts for `documentation/X.md`."""
+    read = [r.strip()[2:] if r.strip().startswith("./") else r.strip() for r in read if isinstance(r, str)]
+    return [doc for doc in authority if not any(r == doc or r.endswith("/" + doc) for r in read)]
+
+
 def write_result(out, name, outcome, detail):
     lib.write_json(os.path.join(out, "result.json"), {"name": name, "result": outcome, "detail": detail})
 
@@ -50,9 +57,15 @@ def main():
     lines = [f"## {ICON[outcome]} Review: {name}", "", f"Commit `{os.environ.get('HEAD_SHA', '')[:7]}` · model: `{reviewer['model']}`", ""]
     if advisory:
         lines += ["Advisory: this review is on trial, so its findings do not block the merge yet.", ""]
-    summary = lib.sanitize(result.get("summary", ""), 500)
+    summary = lib.sanitize(result.get("summary", ""), lib.REVIEW_LIMITS["summary"], spans=True)
     if summary:
         lines += [summary, ""]
+    authority = lib.read_json(os.path.join(out, "authority.json"), [])
+    unread = unread_authority(authority, result.get("read") if isinstance(result.get("read"), list) else [])
+    if unread:
+        names = ", ".join(f"`{lib.sanitize(doc, 200, spans=False)}`" for doc in unread)
+        lines += [f"⚠️ The reviewer did not report reading {names}, which its instructions name as authority.", ""]
+        lib.annotate("warning", f"Reviewer {name} did not report reading {len(unread)} authority document(s).")
     for severity in ("blocking", "suggestion", "question"):
         group = [f for f in findings if f.get("severity") == severity][:30]
         if group:
@@ -60,8 +73,8 @@ def main():
             for f in group:
                 where = ""
                 if f.get("path"):
-                    where = f"`{lib.sanitize(f['path'], 200)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
-                lines.append(f"- {where}{lib.sanitize(f.get('text', ''), 700)}")
+                    where = f"`{lib.sanitize(f['path'], 200, spans=False)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
+                lines.append(f"- {where}{lib.sanitize(f.get('text', ''), lib.REVIEW_LIMITS['finding'], spans=True)}")
             lines.append("")
     if not findings:
         lines += ["No findings.", ""]

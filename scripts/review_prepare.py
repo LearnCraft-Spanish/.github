@@ -6,6 +6,7 @@ from the `reviewers` input: name, agent-file, model, paths).
 
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -32,6 +33,30 @@ def glob_to_regex(pattern):
 
 def matches_any(path, patterns):
     return any(glob_to_regex(p).match(path) for p in patterns)
+
+
+_LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+\.md)(?:#[^)]*)?\)")
+_FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
+
+
+def authority_docs(agent_text, agent_path, root="."):
+    """Repository paths of the Markdown files the reviewer instructions link to, in order.
+
+    Image links and links inside fenced code are not instructions to read. A linked file
+    that does not exist under `root` (the PR head checkout) is left out.
+    """
+    base = posixpath.dirname(agent_path)
+    docs = []
+    for target in _LINK_RE.findall(_FENCE_RE.sub("", agent_text)):
+        if "://" in target or target.startswith("/"):
+            continue
+        path = posixpath.normpath(posixpath.join(base, target))
+        if path == ".." or path.startswith("../") or path in docs:
+            continue
+        if not os.path.isfile(os.path.join(root, path)):
+            continue
+        docs.append(path)
+    return docs
 
 
 def strip_frontmatter(text):
@@ -76,6 +101,7 @@ def main():
         lib.annotate("warning", f"`{agent_path}` is not on the base branch yet; using the PR's version.")
     with open(os.path.join(out, "agent.md"), "w", encoding="utf-8") as fh:
         fh.write(strip_frontmatter(text))
+    lib.write_json(os.path.join(out, "authority.json"), authority_docs(text, agent_path))
     lib.set_output("run", "true")
     lib.set_output("skip_reason", "")
 
