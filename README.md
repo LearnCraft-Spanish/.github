@@ -101,7 +101,7 @@ Published as a check run named exactly `AI Review`:
 | Definition of done failed, or gave no verdict | failure. Each review says `not run: definition of done failed`. |
 | A review failed, or did not finish         | failure                                                         |
 | A review skipped because no changed file matches its `paths` | counted as not run, reason shown, does not fail |
-| An `advisory` review failed, or did not finish | reported, does not fail                                       |
+| An `advisory` review failed, or did not finish | reported, does not fail |
 | Draft, or `AI review skipped:` on a non-required base | neutral, with the reason                                  |
 
 The summary job runs on `!cancelled()` rather than `always()`: a run cancelled by a newer push must not publish a stale result over the new one.
@@ -114,7 +114,7 @@ The summary job runs on `!cancelled()` rather than `always()`: a run cancelled b
 
 `model` is `sonnet` or `haiku` (pinned in `scripts/lib.py`; anything else, including Opus, fails the gate). `paths` is optional: when it is set and no changed file matches, the review reports `not run: no changed file matches this reviewer's paths`. The agent file is read from the PR's **base** commit, so a PR cannot weaken the review of itself (a file that does not exist there yet falls back to the PR's version, with a warning). Each reviewer returns findings as `blocking`, `suggestion` or `question`; only blocking findings fail it. Each reviewer keeps one PR comment, updated in place.
 
-`advisory` is optional (default `false`). Set it to `true` to trial a new reviewer: it runs and comments as usual, its comment says it is on trial, and its verdict never fails `AI Review` or its own job. Remove the flag to make it blocking.
+`advisory` is optional (default `false`). Set it to `true` to trial a new reviewer: it runs and comments as usual, and its comment says it is on trial. Its verdict, or a missing verdict, never fails `AI Review` or its own job. A misconfigured reviewer (for example a missing agent file) still fails its own job, but not `AI Review`. Remove the flag to make it blocking.
 
 ### Public-repo safety
 

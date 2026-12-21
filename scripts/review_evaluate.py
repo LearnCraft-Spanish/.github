@@ -6,8 +6,8 @@ upload as an artifact on a public repo.
 
 Environment: GH_TOKEN, REPO, PR_NUMBER, HEAD_SHA, OUT, EXEC_FILE, REVIEWER, SKIP_REASON ("" if it ran).
 
-An advisory reviewer (`"advisory": true`) reports the same way, but its job never
-fails: the summary check ignores its verdict, and its comment says so.
+An advisory reviewer (`"advisory": true`) reports the same way, but its verdict, or a
+missing verdict, never fails its job: the summary check ignores it, and its comment says so.
 """
 
 import json

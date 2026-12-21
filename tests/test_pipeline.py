@@ -270,8 +270,9 @@ class GateTests(unittest.TestCase):
         self.assertFalse(out["advisory"])
         out = json.loads(run_gate(REVIEWERS=json.dumps([dict(base, advisory=True)]))["reviewers"])[0]
         self.assertTrue(out["advisory"])
-        with self.assertRaises(SystemExit):
-            run_gate(REVIEWERS=json.dumps([dict(base, advisory="yes")]))
+        for bad in ("yes", "true", 1):
+            with self.assertRaises(SystemExit, msg=repr(bad)):
+                run_gate(REVIEWERS=json.dumps([dict(base, advisory=bad)]))
 
 
 class ReviewEvaluateAdvisory(unittest.TestCase):

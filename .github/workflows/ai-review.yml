@@ -17,7 +17,7 @@ on:
         description: >-
           JSON list of focused reviewers: [{"name": "...", "agent-file": "path in the calling repo",
           "model": "sonnet|haiku", "paths": ["glob", ...], "advisory": false}]. May be empty.
-          An advisory reviewer comments as usual but never fails AI Review.
+          An advisory reviewer comments as usual, and its verdict never fails AI Review.
         type: string
         default: "[]"
       release-from:
