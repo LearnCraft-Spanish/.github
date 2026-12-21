@@ -5,7 +5,8 @@ action input, an environment variable, a log line or a comment.
 
 Environment: GH_TOKEN (the workflow token), TICKET_TOKEN (cross-repo read-only
 Issues token), REPO, PR_NUMBER, OUT, IS_RELEASE, RELEASE_FROM, RELEASE_TO,
-RELEASE_SINCE (optional ISO 8601 time: PRs merged before it are not checked).
+RELEASE_SINCE (optional ISO 8601 time: PRs merged before it are not checked),
+CI_CHECKS (optional comma-separated names of required CI checks).
 """
 
 import os
@@ -126,6 +127,19 @@ def write_ticket(out, ref, issue, comments, private):
     }
 
 
+CI_CHECK_RE = re.compile(r"^[A-Za-z0-9 _.:/()-]{1,60}$")
+
+
+def parse_ci_checks(text):
+    """Required CI check names from the caller, in order, without duplicates or junk."""
+    names = []
+    for part in (text or "").split(","):
+        name = part.strip()
+        if name and CI_CHECK_RE.match(name) and name not in names:
+            names.append(name)
+    return names[:20]
+
+
 def parse_time(text):
     """ISO 8601 time with an offset or a trailing Z, or None if it is not one."""
     try:
@@ -207,7 +221,7 @@ def main():
     meta, _ = lib.fetch_pr_material(repo, pr_number, out, token=token)
     refs, problems, found = lib.parse_tickets(meta["body"], repo)
     mode = "release" if is_release else ("tickets" if refs else "no-tickets")
-    mode_info = {"mode": mode}
+    mode_info = {"mode": mode, "ci_checks": parse_ci_checks(os.environ.get("CI_CHECKS", ""))}
 
     prs = []
     if is_release:

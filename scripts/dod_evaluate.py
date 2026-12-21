@@ -28,7 +28,13 @@ HUMAN_REASON = {
     "outside_repo": "needs a change outside the repo",
     "other_pr": "belongs to another PR",
 }
-VERDICT_LABEL = {"met": "✅ Met", "not_met": "❌ Not met", "human": "🧑 Needs a human / after merge", "missing": "❌ No verdict"}
+VERDICT_LABEL = {
+    "met": "✅ Met",
+    "not_met": "❌ Not met",
+    "human": "🧑 Needs a human / after merge",
+    "ci": "⚙️ Covered by a required CI check",
+    "missing": "❌ No verdict",
+}
 
 
 # Release PRs: the checkbox state is the evidence. An unticked item that asks for
@@ -49,6 +55,13 @@ def release_verdict(criterion, verdict):
     return verdict, None
 
 
+# A `ci` verdict is accepted only for a criterion that reads like "X passes": the
+# model cannot use it to wave through a criterion that the diff should satisfy.
+CI_CRITERION_RE = re.compile(
+    r"\b(?:pass(?:es|ing)?|green|succeed\w*|clean|no (?:lint|type|typecheck|format\w*) errors)\b", re.IGNORECASE
+)
+
+
 def cell(text):
     return lib.sanitize(text, 300).replace("|", "\\|")
 
@@ -59,7 +72,9 @@ def main():
     caller_private = os.environ.get("CALLER_PRIVATE", "true") == "true"
 
     tickets = lib.read_json(os.path.join(out, "criteria.json"), [])
-    mode = lib.read_json(os.path.join(out, "mode.json"), {}).get("mode", "no-tickets")
+    mode_info = lib.read_json(os.path.join(out, "mode.json"), {})
+    mode = mode_info.get("mode", "no-tickets")
+    ci_checks = {str(c).lower(): str(c) for c in mode_info.get("ci_checks", []) if isinstance(c, str)}
     problems = lib.read_json(os.path.join(out, "problems.json"), [])
     result = lib.structured_output_from_execution_file(os.environ.get("EXEC_FILE"))
 
@@ -74,7 +89,7 @@ def main():
     clean = guard.clean
 
     blocking = [lib.sanitize(p, 400) for p in problems]
-    suggestions, humans, rows, conflicts, scope = [], [], [], [], []
+    suggestions, humans, rows, conflicts, scope, covered = [], [], [], [], [], []
     summary = ""
     model_decision = "pass"
     error = result is None
@@ -90,8 +105,15 @@ def main():
             for criterion in ticket["criteria"]:
                 key = (ticket["ticket"].lower(), criterion["number"])
                 item = verdicts.get(key)
-                verdict = item.get("verdict") if item and item.get("verdict") in ("met", "not_met", "human") else "missing"
+                verdict = item.get("verdict") if item and item.get("verdict") in ("met", "not_met", "human", "ci") else "missing"
                 evidence = clean(item.get("evidence", ""), 300) if item else "The reviewer returned no verdict for this criterion."
+                if verdict == "ci":
+                    # Only a check the caller named counts; anything else falls back to a human.
+                    check = ci_checks.get(str(item.get("ci_check", "")).strip().lower())
+                    if check and CI_CRITERION_RE.search(criterion.get("text", "")):
+                        evidence = f"the required `{check}` check (the merge waits for it)"
+                    else:
+                        verdict, item = "human", dict(item, human_reason="manual_check")
                 if mode == "release":
                     verdict, forced = release_verdict(criterion, verdict)
                     if forced:
@@ -107,6 +129,8 @@ def main():
                     blocking.append(f"`{ticket['ticket']}` criterion {criterion['number']} was not assessed. Re-run the check.")
                 elif verdict == "human":
                     humans.append(f"`{ticket['ticket']}` criterion {criterion['number']}")
+                elif verdict == "ci":
+                    covered.append(f"`{ticket['ticket']}` criterion {criterion['number']}")
         for item in result.get("decision_conflicts", []) if isinstance(result.get("decision_conflicts"), list) else []:
             if isinstance(item, dict):
                 conflicts.append((canonical.get(str(item.get("ticket", "")).strip().lower(), "unknown ticket"), clean(item.get("ref", ""), 120), clean(item.get("evidence", ""), 300)))
@@ -186,7 +210,7 @@ def main():
         lib.annotate("warning", f"Could not post the definition-of-done comment: {exc}")
     lib.append_step_summary(body)
 
-    counts = f"{len(blocking)} blocking, {len(humans)} for a human, {len(suggestions) + len(scope)} suggestions"
+    counts = f"{len(blocking)} blocking, {len(humans)} for a human, {len(covered)} covered by CI, {len(suggestions) + len(scope)} suggestions"
     lib.set_output("result", state)
     lib.set_output("detail", counts)
     lib.set_output("comment_url", url)
