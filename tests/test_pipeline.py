@@ -12,6 +12,7 @@ import dod_evaluate  # noqa: E402
 import dod_prepare  # noqa: E402
 import gate  # noqa: E402
 import lib  # noqa: E402
+import review_evaluate  # noqa: E402
 import review_prepare  # noqa: E402
 import summary  # noqa: E402
 
@@ -263,6 +264,52 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(SystemExit, msg=bad):
                 run_gate(REVIEWERS=bad)
 
+    def test_reviewer_advisory_flag(self):
+        base = {"name": "tests", "agent-file": ".claude/agents/r.md"}
+        out = json.loads(run_gate(REVIEWERS=json.dumps([base]))["reviewers"])[0]
+        self.assertFalse(out["advisory"])
+        out = json.loads(run_gate(REVIEWERS=json.dumps([dict(base, advisory=True)]))["reviewers"])[0]
+        self.assertTrue(out["advisory"])
+        with self.assertRaises(SystemExit):
+            run_gate(REVIEWERS=json.dumps([dict(base, advisory="yes")]))
+
+
+class ReviewEvaluateAdvisory(unittest.TestCase):
+    def run_eval(self, advisory, verdict):
+        reviewer = {"name": "tests", "model": "claude-sonnet-5-5", "advisory": advisory}
+        comments = []
+        with tempfile.TemporaryDirectory() as out, mock.patch.dict(os.environ, {
+            "REVIEWER": json.dumps(reviewer), "OUT": out, "REPO": "o/r", "PR_NUMBER": "7",
+            "HEAD_SHA": "abcdef0", "EXEC_FILE": "x", "SKIP_REASON": "",
+        }), mock.patch.object(lib, "structured_output_from_execution_file", lambda *_: verdict), \
+                mock.patch.object(lib, "upsert_comment", lambda repo, pr, key, body, **k: comments.append(body)), \
+                mock.patch.object(lib, "annotate", lambda *a, **k: None), \
+                mock.patch.object(lib, "append_step_summary", lambda *a, **k: None):
+            try:
+                review_evaluate.main()
+                exited = False
+            except SystemExit:
+                exited = True
+            result = lib.read_json(os.path.join(out, "result.json"), {})
+        return exited, result, comments
+
+    def test_blocking_finding_fails_only_when_not_advisory(self):
+        verdict = {"summary": "s", "findings": [{"severity": "blocking", "text": "bad"}]}
+        exited, result, comments = self.run_eval(False, verdict)
+        self.assertTrue(exited)
+        self.assertEqual(result["result"], "fail")
+        exited, result, comments = self.run_eval(True, verdict)
+        self.assertFalse(exited)
+        self.assertEqual(result["result"], "fail")
+        self.assertIn("Advisory", comments[0])
+
+    def test_missing_verdict_does_not_fail_advisory(self):
+        exited, result, _ = self.run_eval(True, None)
+        self.assertFalse(exited)
+        self.assertEqual(result["result"], "error")
+        exited, _, _ = self.run_eval(False, None)
+        self.assertTrue(exited)
+
 
 def needs(kind="run", reason="", dod_result=None, dod_job="success", gate_result="success", detail="0 blocking"):
     data = {"gate": {"result": gate_result, "outputs": {"kind": kind, "reason": reason}}}
@@ -311,6 +358,17 @@ class SummaryTests(unittest.TestCase):
         res["c"] = {"result": "pass", "detail": ""}
         self.assertEqual(summary.decide(needs(dod_result="pass"), reviewers, res)[0], "success")
         res["c"] = {"result": "fail", "detail": "1 blocking"}
+        self.assertEqual(summary.decide(needs(dod_result="pass"), reviewers, res)[0], "failure")
+
+    def test_advisory_reviews_never_fail(self):
+        reviewers = [{"name": "a"}, {"name": "b", "advisory": True}, {"name": "c", "advisory": True}]
+        res = {"a": {"result": "pass", "detail": ""}, "b": {"result": "fail", "detail": "2 blocking, 0 other"}}
+        c, _, lines = summary.decide(needs(dod_result="pass"), reviewers, res)
+        self.assertEqual(c, "success")  # b failed and c produced nothing, both advisory
+        self.assertIn("advisory, does not block", lines[2])
+        self.assertIn("advisory, does not block", lines[3])
+        reviewers[0]["advisory"] = False
+        res["a"] = {"result": "fail", "detail": "1 blocking"}
         self.assertEqual(summary.decide(needs(dod_result="pass"), reviewers, res)[0], "failure")
 
 

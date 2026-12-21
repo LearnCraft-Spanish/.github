@@ -46,7 +46,10 @@ def validate_reviewers(raw):
         paths = item.get("paths", [])
         if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
             lib.die(f"reviewers[{index}].paths must be a list of glob strings.")
-        out.append({"name": name, "agent-file": agent, "model": model, "paths": paths})
+        advisory = item.get("advisory", False)
+        if not isinstance(advisory, bool):
+            lib.die(f"reviewers[{index}].advisory must be true or false.")
+        out.append({"name": name, "agent-file": agent, "model": model, "paths": paths, "advisory": advisory})
     return out
 
 

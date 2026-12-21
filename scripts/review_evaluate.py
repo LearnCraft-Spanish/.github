@@ -5,6 +5,9 @@ holds no ticket or finding text, only the name, outcome and counts, so it is saf
 upload as an artifact on a public repo.
 
 Environment: GH_TOKEN, REPO, PR_NUMBER, HEAD_SHA, OUT, EXEC_FILE, REVIEWER, SKIP_REASON ("" if it ran).
+
+An advisory reviewer (`"advisory": true`) reports the same way, but its job never
+fails: the summary check ignores its verdict, and its comment says so.
 """
 
 import json
@@ -25,6 +28,7 @@ def write_result(out, name, outcome, detail):
 def main():
     reviewer = json.loads(os.environ["REVIEWER"])
     name, out = reviewer["name"], os.environ["OUT"]
+    advisory = bool(reviewer.get("advisory"))
     repo, pr_number = os.environ["REPO"], int(os.environ["PR_NUMBER"])
 
     if os.environ.get("SKIP_REASON"):
@@ -34,14 +38,18 @@ def main():
     result = lib.structured_output_from_execution_file(os.environ.get("EXEC_FILE"))
     if result is None:
         write_result(out, name, "error", "the reviewer did not return a result")
-        lib.annotate("error", f"Reviewer {name} did not return a verdict. Re-run the job.")
-        sys.exit(1)
+        lib.annotate("warning" if advisory else "error", f"Reviewer {name} did not return a verdict. Re-run the job.")
+        if not advisory:
+            sys.exit(1)
+        return
 
     findings = [f for f in result.get("findings", []) if isinstance(f, dict)] if isinstance(result.get("findings"), list) else []
     blocking = [f for f in findings if f.get("severity") == "blocking"]
     outcome = "fail" if blocking else "pass"
 
     lines = [f"## {ICON[outcome]} Review: {name}", "", f"Commit `{os.environ.get('HEAD_SHA', '')[:7]}` · model: `{reviewer['model']}`", ""]
+    if advisory:
+        lines += ["Advisory: this review is on trial, so its findings do not block the merge yet.", ""]
     summary = lib.sanitize(result.get("summary", ""), 500)
     if summary:
         lines += [summary, ""]
@@ -66,8 +74,9 @@ def main():
     lib.append_step_summary(body)
     write_result(out, name, outcome, f"{len(blocking)} blocking, {len(findings) - len(blocking)} other")
     if blocking:
-        lib.annotate("error", f"Review {name}: {len(blocking)} blocking finding(s).")
-        sys.exit(1)
+        lib.annotate("warning" if advisory else "error", f"Review {name}: {len(blocking)} blocking finding(s).")
+        if not advisory:
+            sys.exit(1)
 
 
 if __name__ == "__main__":
