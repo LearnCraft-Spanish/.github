@@ -61,20 +61,22 @@ def decide(needs, reviewers, results):
 
     for reviewer in reviewers:
         name = reviewer["name"]
+        advisory = bool(reviewer.get("advisory"))
+        note = " (advisory, does not block)" if advisory else ""
         res = results.get(name)
         if res:
             if res["result"] == "pass":
-                lines.append(f"Review `{name}`: passed ({res.get('detail', '')}).")
+                lines.append(f"Review `{name}`: passed ({res.get('detail', '')}){note}.")
             elif res["result"] == "skipped":
                 lines.append(f"Review `{name}`: {res.get('detail', 'not run')}.")
             else:
-                failed = True
-                lines.append(f"Review `{name}`: failed ({res.get('detail', '')}).")
+                failed = failed or not advisory
+                lines.append(f"Review `{name}`: failed ({res.get('detail', '')}){note}.")
         elif dod_result not in PASSING_DOD or dod.get("result") != "success":
             lines.append(f"Review `{name}`: not run: definition of done failed.")
         else:
-            failed = True
-            lines.append(f"Review `{name}`: no result (the review job did not finish).")
+            failed = failed or not advisory
+            lines.append(f"Review `{name}`: no result (the review job did not finish){note}.")
     if failed:
         return "failure", "Failed", lines
     return "success", "Passed", lines
