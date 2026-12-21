@@ -204,8 +204,15 @@ def split_code_spans(text):
     return out
 
 
-def sanitize(text, limit=600):
-    """One-line, comment-safe text: no control chars, mentions, HTML or secrets."""
+def sanitize(text, limit=600, spans=True):
+    """One-line, comment-safe text: no control chars, mentions, HTML or secrets.
+
+    With `spans`, text inside Markdown code spans is left literal (GitHub never renders HTML or
+    notifies a mention there), but only when every backtick run in the text is matched and none
+    is backslash-escaped. Otherwise, and always with `spans=False` (for text the caller wraps in
+    backticks itself), everything is escaped and backticks become `'`, so no backtick left in
+    the output can pair with one the caller writes before or after it.
+    """
     text = unicodedata.normalize("NFKC", str(text if text is not None else ""))
     text = _CONTROL_RE.sub("", text)
     text = re.sub(r"\s+", " ", text).strip()
@@ -216,8 +223,11 @@ def sanitize(text, limit=600):
         text = text[: limit - 1].rstrip() + "\u2026"
     # Break @mentions and neutralise HTML outside code spans. Inside a code span GitHub
     # shows the text literally and never notifies, so escaping there would only show `&lt;`.
+    segments = split_code_spans(text) if spans and "\\`" not in text else None
+    if segments is None or sum(seg.count("`") for code, seg in segments if code) != text.count("`"):
+        segments = [(False, text.replace("`", "'"))]
     parts = []
-    for is_code, segment in split_code_spans(text):
+    for is_code, segment in segments:
         if not is_code:
             segment = segment.replace("@", "@\u200b").replace("<", "&lt;").replace(">", "&gt;")
         parts.append(segment)

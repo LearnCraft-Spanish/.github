@@ -63,7 +63,7 @@ def main():
     authority = lib.read_json(os.path.join(out, "authority.json"), [])
     unread = unread_authority(authority, result.get("read") if isinstance(result.get("read"), list) else [])
     if unread:
-        names = ", ".join(f"`{lib.sanitize(doc, 200)}`" for doc in unread)
+        names = ", ".join(f"`{lib.sanitize(doc, 200, spans=False)}`" for doc in unread)
         lines += [f"⚠️ The reviewer did not report reading {names}, which its instructions name as authority.", ""]
         lib.annotate("warning", f"Reviewer {name} did not report reading {len(unread)} authority document(s).")
     for severity in ("blocking", "suggestion", "question"):
@@ -73,7 +73,7 @@ def main():
             for f in group:
                 where = ""
                 if f.get("path"):
-                    where = f"`{lib.sanitize(f['path'], 200)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
+                    where = f"`{lib.sanitize(f['path'], 200, spans=False)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
                 lines.append(f"- {where}{lib.sanitize(f.get('text', ''), lib.REVIEW_LIMITS['finding'])}")
             lines.append("")
     if not findings:

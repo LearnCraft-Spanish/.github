@@ -35,18 +35,25 @@ def matches_any(path, patterns):
     return any(glob_to_regex(p).match(path) for p in patterns)
 
 
-_LINK_RE = re.compile(r"\]\(([^)\s]+\.md)(?:#[^)]*)?\)")
+_LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+\.md)(?:#[^)]*)?\)")
+_FENCE_RE = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
 
 
-def authority_docs(agent_text, agent_path):
-    """Repository paths of the Markdown files the reviewer instructions link to, in order."""
+def authority_docs(agent_text, agent_path, root="."):
+    """Repository paths of the Markdown files the reviewer instructions link to, in order.
+
+    Image links and links inside fenced code are not instructions to read. A linked file
+    that does not exist under `root` (the PR head checkout) is left out.
+    """
     base = posixpath.dirname(agent_path)
     docs = []
-    for target in _LINK_RE.findall(agent_text):
+    for target in _LINK_RE.findall(_FENCE_RE.sub("", agent_text)):
         if "://" in target or target.startswith("/"):
             continue
         path = posixpath.normpath(posixpath.join(base, target))
-        if path.startswith("..") or path in docs:
+        if path == ".." or path.startswith("../") or path in docs:
+            continue
+        if not os.path.isfile(os.path.join(root, path)):
             continue
         docs.append(path)
     return docs

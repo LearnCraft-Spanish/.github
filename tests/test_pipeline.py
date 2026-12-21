@@ -191,6 +191,28 @@ class Sanitize(unittest.TestCase):
         self.assertIn("``a ` <b> c``", out)
         self.assertNotIn("<i>", out)
 
+    def test_escaped_backtick_turns_span_detection_off(self):
+        for text in ("\\`<img src=x onerror=1>\\`", "a\\`@bob\\`", "`ok` then \\`<b>\\`"):
+            out = lib.sanitize(text)
+            self.assertNotIn("<img", out, text)
+            self.assertNotIn("<b>", out, text)
+            self.assertNotIn("@bob", out, text)
+
+    def test_text_the_caller_wraps_in_backticks_is_fully_escaped(self):
+        out = lib.sanitize("x` <img src=x> `", spans=False)
+        self.assertNotIn("<img", out)
+        self.assertEqual(lib.sanitize("`a<b`", spans=False), "'a&lt;b'")
+
+    def test_unmatched_backticks_cannot_pair_with_the_callers_text(self):
+        # `ref` then `evidence` on one line (the DoD conflicts list), and a path then a finding.
+        ref, evidence = lib.sanitize("see ``"), lib.sanitize("``x<img src=x>``")
+        self.assertNotIn("`", ref)
+        line = f"- `t`: {ref}. {evidence}"
+        self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
+        where = f"`{lib.sanitize('x`', 200, spans=False)}` "
+        line = where + lib.sanitize("``<img src=x>``")
+        self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
+
     def test_truncation_cannot_open_a_code_span(self):
         # The closing backtick is cut off, so <b> is no longer inside a code span.
         out = lib.sanitize("`ab <b>cd</b> " + "x" * 30 + "`", 20)
@@ -461,9 +483,17 @@ class Globs(unittest.TestCase):
             "- [rules](../../src/hexagon/testing/BOUNDARIES.md#what-test-and-mock-files-may-import)\n"
             "- [skill](../skills/write-hexagon-test/SKILL.md) and [again](../../documentation/TESTING_STANDARDS.md)\n"
             "- [web](https://example.com/x.md), [outside](../../../other/X.md), [code](../../src/a.ts)\n"
+            "- ![img](../../docs/pic.md), [gone](../../documentation/DELETED.md)\n"
+            "```\n[fenced](../../documentation/FENCED.md)\n```\n"
         )
+        with tempfile.TemporaryDirectory() as root:
+            for rel in ("documentation/TESTING_STANDARDS.md", "src/hexagon/testing/BOUNDARIES.md",
+                        ".claude/skills/write-hexagon-test/SKILL.md", "docs/pic.md", "documentation/FENCED.md"):
+                os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                open(os.path.join(root, rel), "w").close()
+            docs = review_prepare.authority_docs(text, ".claude/agents/review-tests.md", root=root)
         self.assertEqual(
-            review_prepare.authority_docs(text, ".claude/agents/review-tests.md"),
+            docs,
             [
                 "documentation/TESTING_STANDARDS.md",
                 "src/hexagon/testing/BOUNDARIES.md",
