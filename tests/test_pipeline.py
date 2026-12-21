@@ -444,6 +444,40 @@ class Evaluate(unittest.TestCase):
                 code = exc.code
         return outputs, code
 
+    def set_ci(self, checks):
+        lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "tickets", "ci_checks": checks})
+
+    def test_ci_verdict_with_a_named_check_is_covered_not_human(self):
+        self.set_ci(["test", "lint"])
+        result = self.good()
+        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "Test", "evidence": "n/a"}
+        outputs, code = self.run_eval(result)
+        self.assertEqual(code, 0)
+        self.assertEqual(outputs["result"], "pass")
+        self.assertIn("0 for a human, 1 covered by CI", outputs["detail"])
+        self.assertIn("Covered by a required CI check", self.posted[-1])
+        self.assertIn("the required `test` check", self.posted[-1])
+
+    def test_ci_verdict_with_an_unknown_check_falls_back_to_human(self):
+        self.set_ci(["test"])
+        result = self.good()
+        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "deploy", "evidence": "n/a"}
+        outputs, code = self.run_eval(result)
+        self.assertEqual(outputs["result"], "pass")
+        self.assertIn("1 for a human, 0 covered by CI", outputs["detail"])
+        self.assertIn("needs a manual check", self.posted[-1])
+
+    def test_ci_verdict_without_ci_checks_falls_back_to_human(self):
+        result = self.good()
+        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "test", "evidence": "n/a"}
+        outputs, _ = self.run_eval(result)
+        self.assertIn("1 for a human, 0 covered by CI", outputs["detail"])
+
+    def test_parse_ci_checks(self):
+        self.assertEqual(dod_prepare.parse_ci_checks(" test, lint ,test,,bad`name, Lockfile guard"),
+                         ["test", "lint", "Lockfile guard"])
+        self.assertEqual(dod_prepare.parse_ci_checks(""), [])
+
     def good(self, **kw):
         base = {"decision": "pass", "summary": "ok", "criteria": [
             {"ticket": "o/lcs-ops#2", "number": 1, "verdict": "met", "evidence": "src/a.ts handles it"},

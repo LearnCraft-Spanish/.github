@@ -28,6 +28,13 @@ on:
         description: Base branch of a release PR.
         type: string
         default: main
+      ci-checks:
+        description: >-
+          Comma-separated names of the CI checks that branch protection requires (e.g. test,lint,typecheck).
+          A ticket criterion that one of them fully verifies ("tests pass", "lint is clean") is reported as
+          covered by that check instead of needing a human. Empty: no criterion is treated that way.
+        type: string
+        default: ""
       release-since:
         description: >-
           ISO 8601 time with a timezone (e.g. 2026-12-16T19:00:00Z). On a release PR, PRs merged before it
@@ -151,6 +158,7 @@ jobs:
           IS_RELEASE: ${{ needs.gate.outputs.is_release }}
           RELEASE_FROM: ${{ inputs.release-from }}
           RELEASE_SINCE: ${{ inputs.release-since }}
+          CI_CHECKS: ${{ inputs.ci-checks }}
         run: |
           if [ -z "$TICKET_TOKEN" ]; then
             echo "::error::LCS_ISSUES_READ_TOKEN was not found in the Doppler config behind DOPPLER_TOKEN."
