@@ -55,6 +55,13 @@ def release_verdict(criterion, verdict):
     return verdict, None
 
 
+# A `ci` verdict is accepted only for a criterion that reads like "X passes": the
+# model cannot use it to wave through a criterion that the diff should satisfy.
+CI_CRITERION_RE = re.compile(
+    r"\b(?:pass(?:es|ing)?|green|succeed\w*|clean|no (?:lint|type|typecheck|format\w*) errors)\b", re.IGNORECASE
+)
+
+
 def cell(text):
     return lib.sanitize(text, 300).replace("|", "\\|")
 
@@ -103,7 +110,7 @@ def main():
                 if verdict == "ci":
                     # Only a check the caller named counts; anything else falls back to a human.
                     check = ci_checks.get(str(item.get("ci_check", "")).strip().lower())
-                    if check:
+                    if check and CI_CRITERION_RE.search(criterion.get("text", "")):
                         evidence = f"the required `{check}` check (the merge waits for it)"
                     else:
                         verdict, item = "human", dict(item, human_reason="manual_check")

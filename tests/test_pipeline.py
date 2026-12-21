@@ -444,14 +444,36 @@ class Evaluate(unittest.TestCase):
                 code = exc.code
         return outputs, code
 
-    def set_ci(self, checks):
-        lib.write_json(os.path.join(self.out, "mode.json"), {"mode": "tickets", "ci_checks": checks})
+    def set_ci(self, checks, text="Related tests and validate:ai pass", mode="tickets", checked=False):
+        lib.write_json(os.path.join(self.out, "mode.json"), {"mode": mode, "ci_checks": checks})
+        lib.write_json(os.path.join(self.out, "criteria.json"), [
+            {"ticket": "o/lcs-ops#2", "file": "tickets/t.md", "guard_file": "guard/t.txt", "repo_private": True,
+             "criteria": [{"number": 1, "checked": False, "text": "a"}, {"number": 2, "checked": checked, "text": text}]}])
+
+    def ci_result(self, check="test", evidence="n/a"):
+        result = self.good()
+        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": check, "evidence": evidence}
+        return result
+
+    def test_ci_verdict_on_a_criterion_that_is_not_about_passing_is_human(self):
+        self.set_ci(["test"], text="Add tests for the empty-list case")
+        outputs, _ = self.run_eval(self.ci_result())
+        self.assertIn("1 for a human, 0 covered by CI", outputs["detail"])
+
+    def test_ci_verdict_drops_model_evidence(self):
+        self.set_ci(["test"])
+        outputs, _ = self.run_eval(self.ci_result(evidence="@someone see <b>this</b>"))
+        self.assertIn("1 covered by CI", outputs["detail"])
+        self.assertNotIn("someone", self.posted[-1])
+
+    def test_release_unticked_staging_item_blocks_even_as_ci(self):
+        self.set_ci(["test"], text="Verified in staging that tests pass", mode="release")
+        outputs, code = self.run_eval(self.ci_result())
+        self.assertEqual(outputs["result"], "fail")
 
     def test_ci_verdict_with_a_named_check_is_covered_not_human(self):
         self.set_ci(["test", "lint"])
-        result = self.good()
-        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "Test", "evidence": "n/a"}
-        outputs, code = self.run_eval(result)
+        outputs, code = self.run_eval(self.ci_result(check="Test"))
         self.assertEqual(code, 0)
         self.assertEqual(outputs["result"], "pass")
         self.assertIn("0 for a human, 1 covered by CI", outputs["detail"])
@@ -460,17 +482,14 @@ class Evaluate(unittest.TestCase):
 
     def test_ci_verdict_with_an_unknown_check_falls_back_to_human(self):
         self.set_ci(["test"])
-        result = self.good()
-        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "deploy", "evidence": "n/a"}
-        outputs, code = self.run_eval(result)
+        outputs, code = self.run_eval(self.ci_result(check="deploy"))
         self.assertEqual(outputs["result"], "pass")
         self.assertIn("1 for a human, 0 covered by CI", outputs["detail"])
         self.assertIn("needs a manual check", self.posted[-1])
 
     def test_ci_verdict_without_ci_checks_falls_back_to_human(self):
-        result = self.good()
-        result["criteria"][1] = {"ticket": "o/lcs-ops#2", "number": 2, "verdict": "ci", "ci_check": "test", "evidence": "n/a"}
-        outputs, _ = self.run_eval(result)
+        self.set_ci([])
+        outputs, _ = self.run_eval(self.ci_result())
         self.assertIn("1 for a human, 0 covered by CI", outputs["detail"])
 
     def test_parse_ci_checks(self):

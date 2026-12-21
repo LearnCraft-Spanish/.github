@@ -49,7 +49,8 @@ with `ticket`, `number` and one verdict:
   typecheck). Set `ci_check` to that check's exact name from `ci_checks` and put `n/a` in `evidence`.
   Never blocking: branch protection holds the merge until the check passes, so do not wait for it or
   guess its result. Use `ci` only for "it passes" criteria. "Add tests for X" is about the diff: judge
-  it `met` or `not_met`. If `ci_checks` is empty or names no matching check, use `human` instead.
+  it `met` or `not_met`. If `ci_checks` is empty or names no matching check, use `human` instead. A `ci` verdict on a
+  criterion that does not say something passes is turned into `human` by the script.
 
 Judge each criterion only by what this PR's diff and the code it touches show. If a criterion asks
 for something this repository's code or docs could provide and the PR does not provide it, it is
