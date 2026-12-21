@@ -27,6 +27,7 @@ HUMAN_REASON = {
     "manual_check": "needs a manual check",
     "outside_repo": "needs a change outside the repo",
     "other_pr": "belongs to another PR",
+    "judgement": "a judgement call for a human (see the suggestions)",
 }
 VERDICT_LABEL = {
     "met": "✅ Met",
@@ -63,7 +64,7 @@ CI_CRITERION_RE = re.compile(
 
 
 def cell(text):
-    return lib.sanitize(text, 300).replace("|", "\\|")
+    return lib.sanitize(text, lib.DOD_LIMITS["evidence"]).replace("|", "\\|")
 
 
 def main():
@@ -95,7 +96,7 @@ def main():
     error = result is None
 
     if result is not None:
-        summary = clean(result.get("summary", ""), 500)
+        summary = clean(result.get("summary", ""), lib.DOD_LIMITS["summary"])
         model_decision = result.get("decision") if result.get("decision") in ("pass", "fail") else "fail"
         verdicts = {}
         for item in result.get("criteria", []) if isinstance(result.get("criteria"), list) else []:
@@ -106,7 +107,7 @@ def main():
                 key = (ticket["ticket"].lower(), criterion["number"])
                 item = verdicts.get(key)
                 verdict = item.get("verdict") if item and item.get("verdict") in ("met", "not_met", "human", "ci") else "missing"
-                evidence = clean(item.get("evidence", ""), 300) if item else "The reviewer returned no verdict for this criterion."
+                evidence = clean(item.get("evidence", ""), lib.DOD_LIMITS["evidence"]) if item else "The reviewer returned no verdict for this criterion."
                 if verdict == "ci":
                     # Only a check the caller named counts; anything else falls back to a human.
                     check = ci_checks.get(str(item.get("ci_check", "")).strip().lower())
@@ -133,11 +134,11 @@ def main():
                     covered.append(f"`{ticket['ticket']}` criterion {criterion['number']}")
         for item in result.get("decision_conflicts", []) if isinstance(result.get("decision_conflicts"), list) else []:
             if isinstance(item, dict):
-                conflicts.append((canonical.get(str(item.get("ticket", "")).strip().lower(), "unknown ticket"), clean(item.get("ref", ""), 120), clean(item.get("evidence", ""), 300)))
+                conflicts.append((canonical.get(str(item.get("ticket", "")).strip().lower(), "unknown ticket"), clean(item.get("ref", ""), lib.DOD_LIMITS["ref"]), clean(item.get("evidence", ""), lib.DOD_LIMITS["evidence"])))
         for text in lib.str_list(result.get("blocking_issues")):
-            blocking.append(clean(text, 500))
-        suggestions = [clean(t, 400) for t in lib.str_list(result.get("suggestions"))]
-        scope = [clean(t, 300) for t in lib.str_list(result.get("out_of_scope"))]
+            blocking.append(clean(text, lib.DOD_LIMITS["blocking_issue"]))
+        suggestions = [clean(t, lib.DOD_LIMITS["suggestion"]) for t in lib.str_list(result.get("suggestions"))]
+        scope = [clean(t, lib.DOD_LIMITS["out_of_scope"]) for t in lib.str_list(result.get("out_of_scope"))]
         if conflicts:
             blocking.append(f"{len(conflicts)} change(s) contradict a decision recorded on a ticket.")
         if model_decision == "fail" and not blocking:

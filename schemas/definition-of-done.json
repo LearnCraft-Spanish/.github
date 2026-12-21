@@ -2,7 +2,7 @@
   "type": "object",
   "properties": {
     "decision": { "type": "string", "enum": ["pass", "fail"] },
-    "summary": { "type": "string" },
+    "summary": { "type": "string", "description": "Two sentences at most, at most 500 characters." },
     "criteria": {
       "type": "array",
       "items": {
@@ -12,8 +12,8 @@
           "number": { "type": "integer" },
           "verdict": { "type": "string", "enum": ["met", "not_met", "human", "ci"] },
           "ci_check": { "type": "string" },
-          "evidence": { "type": "string" },
-          "human_reason": { "type": "string", "enum": ["after_merge", "manual_check", "outside_repo", "other_pr"] }
+          "evidence": { "type": "string", "description": "At most 300 characters." },
+          "human_reason": { "type": "string", "enum": ["after_merge", "manual_check", "outside_repo", "other_pr", "judgement"] }
         },
         "required": ["ticket", "number", "verdict", "evidence"]
       }
@@ -24,15 +24,15 @@
         "type": "object",
         "properties": {
           "ticket": { "type": "string" },
-          "ref": { "type": "string" },
-          "evidence": { "type": "string" }
+          "ref": { "type": "string", "description": "A short label, at most 120 characters." },
+          "evidence": { "type": "string", "description": "At most 300 characters." }
         },
         "required": ["ticket", "ref", "evidence"]
       }
     },
-    "blocking_issues": { "type": "array", "items": { "type": "string" } },
-    "suggestions": { "type": "array", "items": { "type": "string" } },
-    "out_of_scope": { "type": "array", "items": { "type": "string" } }
+    "blocking_issues": { "type": "array", "items": { "type": "string", "description": "At most 500 characters." } },
+    "suggestions": { "type": "array", "items": { "type": "string", "description": "At most 400 characters." } },
+    "out_of_scope": { "type": "array", "items": { "type": "string", "description": "At most 300 characters." } }
   },
   "required": ["decision", "summary", "criteria", "decision_conflicts", "blocking_issues", "suggestions", "out_of_scope"]
 }

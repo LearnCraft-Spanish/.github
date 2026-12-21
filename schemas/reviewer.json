@@ -1,7 +1,12 @@
 {
   "type": "object",
   "properties": {
-    "summary": { "type": "string" },
+    "read": {
+      "type": "array",
+      "description": "Repository paths of the documents read before judging.",
+      "items": { "type": "string" }
+    },
+    "summary": { "type": "string", "description": "One or two sentences, at most 500 characters." },
     "findings": {
       "type": "array",
       "items": {
@@ -10,11 +15,11 @@
           "severity": { "type": "string", "enum": ["blocking", "suggestion", "question"] },
           "path": { "type": "string" },
           "line": { "type": "integer" },
-          "text": { "type": "string" }
+          "text": { "type": "string", "description": "At most 700 characters." }
         },
         "required": ["severity", "text"]
       }
     }
   },
-  "required": ["summary", "findings"]
+  "required": ["summary", "findings", "read"]
 }

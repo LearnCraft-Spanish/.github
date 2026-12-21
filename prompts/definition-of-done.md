@@ -30,7 +30,7 @@ comment. Therefore:
 - Never quote, copy or closely paraphrase ticket text, ticket comments or ticket titles.
 - Write evidence about the CODE: file paths, function or component names, observed behaviour.
   "`src/foo/useBar.ts` now returns the sorted list" is fine. Repeating what the criterion says is not.
-- Keep each evidence string under 300 characters.
+- Keep each evidence string to at most 300 characters.
 
 ## Mode: tickets
 
@@ -42,8 +42,8 @@ with `ticket`, `number` and one verdict:
 - `not_met`: it can be checked from the diff and the diff does not satisfy it. This is BLOCKING.
 - `human`: it needs a human or happens after merge (verified in staging, a person merges it,
   a deploy, a manual check, a setting changed outside the repo, a conversation). Listed, never blocking.
-  For `human` set `human_reason` to one of `after_merge`, `manual_check`, `outside_repo`, `other_pr`
-  and put `n/a` in `evidence`: the comment shows only the reason, never your wording.
+  For `human` set `human_reason` to one of `after_merge`, `manual_check`, `outside_repo`, `other_pr`,
+  `judgement` and put `n/a` in `evidence`: the comment shows only the reason, never your wording.
 - `ci`: running one of the checks in `ci_checks` fully verifies it, for example "tests pass",
   "lint is clean", "typecheck passes", "`pnpm validate:ai` passes" (a script that runs lint, format and
   typecheck). Set `ci_check` to that check's exact name from `ci_checks` and put `n/a` in `evidence`.
@@ -58,6 +58,14 @@ for something this repository's code or docs could provide and the PR does not p
 saying the PR does not appear to work on that ticket). Use `human` only when no change to this
 repository could satisfy the criterion by itself (data changes made elsewhere, a deploy, a person's
 action, verification in a running environment).
+
+Judgement criteria: some criteria ask for a judgement about quality rather than a checkable fact,
+for example that no test asserts implementation details or styling, or that tests cover the
+clearly intended behaviour. Mark one `not_met` only for a clear-cut breach, and name every file and
+line that breaks it in `evidence`. If the case is arguable (a reasonable reviewer could call it
+either way), mark it `human` with `human_reason` `judgement`, and add one `suggestions` entry that
+names the files and lines a human should look at. Judge alike cases alike: the same kind of
+assertion gets the same verdict whichever PR it is in.
 
 Criteria about files or docs this PR does not touch but that already satisfy them count as `met`.
 If a criterion obviously belongs to a different PR of the same ticket (for example, the ticket
@@ -104,3 +112,8 @@ checklist at all, in which case add one `suggestions` entry.
 Return only the JSON required by the schema. `decision` is `fail` if you listed anything blocking
 (`not_met`, `decision_conflicts` or `blocking_issues`), otherwise `pass`. `summary` is two
 sentences at most, about the code, with no ticket wording.
+
+Length limits: the comment cuts longer text off mid-word, so write to fit. `summary`: at most 500
+characters. Each `evidence`: at most 300. Each `blocking_issues` entry: at most 500. Each
+`suggestions` entry: at most 400. Each `out_of_scope` entry: at most 300. A decision conflict's
+`ref`: at most 120.

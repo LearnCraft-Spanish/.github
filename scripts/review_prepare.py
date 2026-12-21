@@ -6,6 +6,7 @@ from the `reviewers` input: name, agent-file, model, paths).
 
 import json
 import os
+import posixpath
 import re
 import sys
 
@@ -32,6 +33,23 @@ def glob_to_regex(pattern):
 
 def matches_any(path, patterns):
     return any(glob_to_regex(p).match(path) for p in patterns)
+
+
+_LINK_RE = re.compile(r"\]\(([^)\s]+\.md)(?:#[^)]*)?\)")
+
+
+def authority_docs(agent_text, agent_path):
+    """Repository paths of the Markdown files the reviewer instructions link to, in order."""
+    base = posixpath.dirname(agent_path)
+    docs = []
+    for target in _LINK_RE.findall(agent_text):
+        if "://" in target or target.startswith("/"):
+            continue
+        path = posixpath.normpath(posixpath.join(base, target))
+        if path.startswith("..") or path in docs:
+            continue
+        docs.append(path)
+    return docs
 
 
 def strip_frontmatter(text):
@@ -76,6 +94,7 @@ def main():
         lib.annotate("warning", f"`{agent_path}` is not on the base branch yet; using the PR's version.")
     with open(os.path.join(out, "agent.md"), "w", encoding="utf-8") as fh:
         fh.write(strip_frontmatter(text))
+    lib.write_json(os.path.join(out, "authority.json"), authority_docs(text, agent_path))
     lib.set_output("run", "true")
     lib.set_output("skip_reason", "")
 

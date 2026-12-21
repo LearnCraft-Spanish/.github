@@ -169,6 +169,41 @@ _SECRET_RES = [
 ]
 
 
+# Length limits for model-written text in PR comments. The prompts state the same numbers
+# (a test checks), so the model writes to fit instead of being cut off mid-word.
+REVIEW_LIMITS = {"summary": 500, "finding": 700}
+DOD_LIMITS = {"summary": 500, "evidence": 300, "blocking_issue": 500, "suggestion": 400, "out_of_scope": 300, "ref": 120}
+
+_BACKTICKS_RE = re.compile(r"`+")
+
+
+def split_code_spans(text):
+    """Split one line of Markdown into (is_code, segment) pairs, as CommonMark reads code spans.
+
+    A run of N backticks opens a code span that the next run of exactly N backticks closes;
+    the backticks belong to the code segment. A run with no closing match is plain text.
+    """
+    out, pos, start = [], 0, 0
+    while True:
+        opening = _BACKTICKS_RE.search(text, pos)
+        if not opening:
+            break
+        run = opening.group(0)
+        closing = next(
+            (m for m in _BACKTICKS_RE.finditer(text, opening.end()) if len(m.group(0)) == len(run)), None
+        )
+        if closing is None:
+            pos = opening.end()  # unmatched: literal backticks, keep scanning
+            continue
+        if opening.start() > start:
+            out.append((False, text[start : opening.start()]))
+        out.append((True, text[opening.start() : closing.end()]))
+        start = pos = closing.end()
+    if start < len(text):
+        out.append((False, text[start:]))
+    return out
+
+
 def sanitize(text, limit=600):
     """One-line, comment-safe text: no control chars, mentions, HTML or secrets."""
     text = unicodedata.normalize("NFKC", str(text if text is not None else ""))
@@ -176,14 +211,17 @@ def sanitize(text, limit=600):
     text = re.sub(r"\s+", " ", text).strip()
     for pattern in _SECRET_RES:
         text = pattern.sub("[redacted secret]", text)
-    # Break @mentions (but not inside `code`, which never notifies) and neutralise HTML.
-    parts = text.split("`")
-    for j in range(0, len(parts), 2):
-        parts[j] = parts[j].replace("@", "@\u200b")
-    text = "`".join(parts).replace("<", "&lt;").replace(">", "&gt;")
+    # Truncate before escaping, so a cut cannot leave an unclosed code span with raw HTML in it.
     if len(text) > limit:
         text = text[: limit - 1].rstrip() + "\u2026"
-    return text
+    # Break @mentions and neutralise HTML outside code spans. Inside a code span GitHub
+    # shows the text literally and never notifies, so escaping there would only show `&lt;`.
+    parts = []
+    for is_code, segment in split_code_spans(text):
+        if not is_code:
+            segment = segment.replace("@", "@\u200b").replace("<", "&lt;").replace(">", "&gt;")
+        parts.append(segment)
+    return "".join(parts)
 
 
 # ---------------------------------------------------- private text guard
