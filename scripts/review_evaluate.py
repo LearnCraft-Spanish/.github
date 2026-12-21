@@ -57,7 +57,7 @@ def main():
     lines = [f"## {ICON[outcome]} Review: {name}", "", f"Commit `{os.environ.get('HEAD_SHA', '')[:7]}` · model: `{reviewer['model']}`", ""]
     if advisory:
         lines += ["Advisory: this review is on trial, so its findings do not block the merge yet.", ""]
-    summary = lib.sanitize(result.get("summary", ""), lib.REVIEW_LIMITS["summary"])
+    summary = lib.sanitize(result.get("summary", ""), lib.REVIEW_LIMITS["summary"], spans=True)
     if summary:
         lines += [summary, ""]
     authority = lib.read_json(os.path.join(out, "authority.json"), [])
@@ -74,7 +74,7 @@ def main():
                 where = ""
                 if f.get("path"):
                     where = f"`{lib.sanitize(f['path'], 200, spans=False)}" + (f":{int(f['line'])}" if isinstance(f.get("line"), int) else "") + "` "
-                lines.append(f"- {where}{lib.sanitize(f.get('text', ''), lib.REVIEW_LIMITS['finding'])}")
+                lines.append(f"- {where}{lib.sanitize(f.get('text', ''), lib.REVIEW_LIMITS['finding'], spans=True)}")
             lines.append("")
     if not findings:
         lines += ["No findings.", ""]

@@ -64,7 +64,7 @@ CI_CRITERION_RE = re.compile(
 
 
 def cell(text):
-    return lib.sanitize(text, lib.DOD_LIMITS["evidence"]).replace("|", "\\|")
+    return lib.sanitize(text, lib.DOD_LIMITS["evidence"], spans=True).replace("|", "\\|")
 
 
 def main():
@@ -89,7 +89,7 @@ def main():
     guard = lib.Guard(private_texts)
     clean = guard.clean
 
-    blocking = [lib.sanitize(p, 400) for p in problems]
+    blocking = [lib.sanitize(p, 400, spans=True) for p in problems]
     suggestions, humans, rows, conflicts, scope, covered = [], [], [], [], [], []
     summary = ""
     model_decision = "pass"

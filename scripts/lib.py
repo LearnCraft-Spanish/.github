@@ -204,14 +204,15 @@ def split_code_spans(text):
     return out
 
 
-def sanitize(text, limit=600, spans=True):
+def sanitize(text, limit=600, spans=False):
     """One-line, comment-safe text: no control chars, mentions, HTML or secrets.
 
-    With `spans`, text inside Markdown code spans is left literal (GitHub never renders HTML or
-    notifies a mention there), but only when every backtick run in the text is matched and none
-    is backslash-escaped. Otherwise, and always with `spans=False` (for text the caller wraps in
-    backticks itself), everything is escaped and backticks become `'`, so no backtick left in
-    the output can pair with one the caller writes before or after it.
+    By default everything is escaped and backticks become `'`, so the output is safe anywhere,
+    including inside backticks the caller writes around it. Pass `spans=True` only for free text
+    that stands on its own (not inside the caller's backticks): text inside its Markdown code
+    spans is then left literal, since GitHub never renders HTML or notifies a mention there.
+    That holds only when every backtick run is matched and none is backslash-escaped; otherwise
+    the default applies.
     """
     text = unicodedata.normalize("NFKC", str(text if text is not None else ""))
     text = _CONTROL_RE.sub("", text)
@@ -286,7 +287,7 @@ class Guard:
         if quotes_private_text(str(text), self.sets):
             self.redactions += 1
             return "[redacted: this text repeated private ticket wording]"
-        return sanitize(text, limit)
+        return sanitize(text, limit, spans=True)
 
 
 # ----------------------------------------------------------- PR comments

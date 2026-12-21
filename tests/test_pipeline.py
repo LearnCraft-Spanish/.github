@@ -175,25 +175,25 @@ class Sanitize(unittest.TestCase):
         self.assertIn("redacted secret", out)
 
     def test_code_spans_are_left_literal(self):
-        out = lib.sanitize("use `vi.fn<(v: boolean) => void>()` or <b>x</b> and `@team`")
+        out = lib.sanitize("use `vi.fn<(v: boolean) => void>()` or <b>x</b> and `@team`", spans=True)
         self.assertIn("`vi.fn<(v: boolean) => void>()`", out)
         self.assertIn("`@team`", out)
         self.assertNotIn("<b>", out)
         self.assertIn("&lt;b&gt;", out)
 
     def test_unmatched_backtick_does_not_shield_html(self):
-        out = lib.sanitize("a ` <script>x</script> @bob")
+        out = lib.sanitize("a ` <script>x</script> @bob", spans=True)
         self.assertNotIn("<script>", out)
         self.assertNotIn("@bob", out)
 
     def test_double_backtick_span(self):
-        out = lib.sanitize("see ``a ` <b> c`` then <i>")
+        out = lib.sanitize("see ``a ` <b> c`` then <i>", spans=True)
         self.assertIn("``a ` <b> c``", out)
         self.assertNotIn("<i>", out)
 
     def test_escaped_backtick_turns_span_detection_off(self):
         for text in ("\\`<img src=x onerror=1>\\`", "a\\`@bob\\`", "`ok` then \\`<b>\\`"):
-            out = lib.sanitize(text)
+            out = lib.sanitize(text, spans=True)
             self.assertNotIn("<img", out, text)
             self.assertNotIn("<b>", out, text)
             self.assertNotIn("@bob", out, text)
@@ -205,17 +205,27 @@ class Sanitize(unittest.TestCase):
 
     def test_unmatched_backticks_cannot_pair_with_the_callers_text(self):
         # `ref` then `evidence` on one line (the DoD conflicts list), and a path then a finding.
-        ref, evidence = lib.sanitize("see ``"), lib.sanitize("``x<img src=x>``")
+        ref, evidence = lib.sanitize("see ``", spans=True), lib.sanitize("``x<img src=x>``", spans=True)
         self.assertNotIn("`", ref)
         line = f"- `t`: {ref}. {evidence}"
         self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
         where = f"`{lib.sanitize('x`', 200, spans=False)}` "
-        line = where + lib.sanitize("``<img src=x>``")
+        line = where + lib.sanitize("``<img src=x>``", spans=True)
         self.assertEqual([seg for code, seg in lib.split_code_spans(line) if not code and "<" in seg], [])
+
+    def test_default_is_safe_inside_the_callers_backticks(self):
+        # A Tickets: token is wrapped in backticks by the caller; its own backticks must not pair.
+        for token in ("a`<img/src=x/onerror=1>`b", "a`@bob`b"):
+            refs, problems, found = lib.parse_tickets(f"Tickets: {token}\n", "o/r")
+            for line in problems + [lib.sanitize(p, 400, spans=True) for p in problems]:
+                plain = "".join(seg for code, seg in lib.split_code_spans(line) if not code)
+                self.assertNotIn("<img", plain, line)
+                self.assertNotIn("@bob", plain, line)
+        self.assertNotIn("`", lib.sanitize("use `x`"))
 
     def test_truncation_cannot_open_a_code_span(self):
         # The closing backtick is cut off, so <b> is no longer inside a code span.
-        out = lib.sanitize("`ab <b>cd</b> " + "x" * 30 + "`", 20)
+        out = lib.sanitize("`ab <b>cd</b> " + "x" * 30 + "`", 20, spans=True)
         self.assertNotIn("<b>", out)
         self.assertIn("&lt;b&gt;", out)
         self.assertTrue(out.endswith("\u2026"))
